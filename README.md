@@ -2,273 +2,392 @@
 
 **One identity. Every campus moment.**
 
-A complete, working full-stack rebuild of the Stitch *DIGITAL SMART ID* mobile platform (8 original screens + public verifier, showcase console and admin console) with a deeply colour-graded **Aurora Ledger** design system, a zero-dependency Node.js backend, real Ed25519 credential signing, and **Supabase Postgres** persistence.
+[![Live App](https://img.shields.io/badge/Live%20App-id--exa.vercel.app-4f46e5?style=for-the-badge&logo=vercel&logoColor=white)](https://id-exa.vercel.app)
+[![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A5%2020-339933?style=for-the-badge&logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Database](https://img.shields.io/badge/Supabase-Postgres-3ECF8E?style=for-the-badge&logo=supabase&logoColor=white)](https://supabase.com/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](https://opensource.org/licenses/MIT)
 
-> No API keys, MCP servers or paid services are required to run the app. DigiLocker, UPI and payments are **simulated locally**; everything runs on your machine. Supabase is used as the managed Postgres database for the backend (see [Supabase persistence](#supabase-persistence)).
+A unified campus identity platform featuring an **Ed25519-signed QR Digital ID**, **Attendance / Bunk Manager**, **Document Vault with AES-256-GCM encrypted APAAR**, **Cafe Ledger & Bill QR verification**, **Faculty Scanner**, **Canteen POS**, and **Administrator Console**. Built with a **zero-dependency Node.js ESM backend**, a static multi-page frontend styled with the **Aurora Ledger** design system, **Supabase Postgres** persistence, and **Vercel serverless** deployment.
 
 ---
 
-## 1. Quick start
+## Live Application
 
-Requirements: **Node.js ≥ 20** (tested on Node 26) and npm. No `npm install` is needed — the server has zero runtime dependencies.
+| Resource | URL |
+| --- | --- |
+| **Production App (Sign in / Sign up)** | **https://id-exa.vercel.app** |
+| **Student Dashboard** | https://id-exa.vercel.app/app/dashboard.html |
+| **Digital ID** | https://id-exa.vercel.app/app/digital-id.html |
+| **Attendance / Bunk Manager** | https://id-exa.vercel.app/app/attendance.html |
+| **Document Vault & APAAR** | https://id-exa.vercel.app/app/documents.html |
+| **Cafe Ledger** | https://id-exa.vercel.app/app/ledger.html |
+| **Faculty / Verifier Scanner** | https://id-exa.vercel.app/app/scanner.html |
+| **Canteen POS** | https://id-exa.vercel.app/app/canteen.html |
+| **Admin Console** | https://id-exa.vercel.app/app/admin.html |
+| **Public Credential Verifier** | https://id-exa.vercel.app/app/verify.html |
+| **API Health Check** | https://id-exa.vercel.app/api/health |
+| **Public JWKS** | https://id-exa.vercel.app/api/.well-known/jwks.json |
+
+> **Note:** DigiLocker, APAAR, UPI, and payment gateway actions are simulated cleanly for educational/demo use. Supabase Postgres persists all live application state.
+
+---
+
+## Table of Contents
+
+1. [System Architecture](#1-system-architecture)
+2. [Repository Structure](#2-repository-structure)
+3. [Application Modules & Pages](#3-application-modules--pages)
+4. [Quick Start (Local Development)](#4-quick-start-local-development)
+5. [Environment Variables](#5-environment-variables)
+6. [Supabase Persistence & Schema](#6-supabase-persistence--schema)
+7. [API Reference](#7-api-reference)
+8. [Security & Privacy Architecture](#8-security--privacy-architecture)
+9. [Vercel Deployment & Routing](#9-vercel-deployment--routing)
+10. [Testing](#10-testing)
+11. [License](#11-license)
+
+---
+
+## 1. System Architecture
+
+```mermaid
+flowchart TB
+    Browser["Browser Client\nStatic HTML + Vanilla JS (window.DS)\nDaylight & Midnight Themes"]
+    Edge["Vercel Edge / Routing\nvercel.json (redirects, rewrites, headers)"]
+    Entry["api/index.mjs\nServerless Handler"]
+    Server["server/server.mjs\nZero-Dep HTTP Router · RBAC · Auth · API"]
+    Store["server/lib/store.mjs\nIn-Memory State · Isolated Student Workspaces\nPBKDF2 · AES-256-GCM · SHA-256 Audit Chain"]
+    Cred["server/lib/credential.mjs\nEd25519 QR & Bill Token Sign / Verify"]
+    Pdf["server/lib/pdf.mjs\nReceipt, Statement & Document PDF Generator"]
+    SupaAdapter["server/lib/supabase.mjs\nPostgREST RPC Sync Queue + Fallback"]
+    Supabase["Supabase Postgres\ndsid_state + 14 Mirror Tables\nRPC: dsid_sync_state(jsonb)"]
+    LocalDisk["Local Cache & Uploads\nserver/data/db.json (or /tmp on Vercel)"]
+
+    Browser -->|"HTTPS /app/* & /api/*"| Edge
+    Edge -->|"/app/*"| Browser
+    Edge -->|"/api/*"| Entry
+    Entry --> Server
+    Server --> Store
+    Server --> Cred
+    Server --> Pdf
+    Store --> LocalDisk
+    Store --> SupaAdapter
+    SupaAdapter -->|"Service-Role Only (RLS Deny-All)"| Supabase
+```
+
+### Request & Boot Lifecycle
+
+1. **Cold Boot (`ensureBoot`)** — `server/server.mjs` initializes directories, calls `initPersistence()` to pull the latest state snapshot from Supabase Postgres (falling back to local `db.json` or seeding from environment variables if unavailable), and runs `ensureConfiguredAccounts()` to idempotently reconcile admin/student accounts and isolated cohort workspaces. If boot ever fails, `bootPromise` is reset and a structured JSON `500 BOOT_FAILED` is returned instead of poisoning the serverless instance.
+2. **Authentication & Sessions** — Sessions use an `HttpOnly; SameSite=Lax` cookie (`dsid_sid`, `Secure` on Vercel) containing an HMAC-SHA256-signed stateless token (`v1.<payload>.<sig>`). This allows session continuity across serverless function instances while keeping server-side validation.
+3. **Write-Through Persistence** — Every mutating call updates in-memory state, writes the local JSON cache atomically, and schedules a debounced sync to Supabase via `public.dsid_sync_state(p_state jsonb)`. On Vercel, `handleRequest()` flushes the sync before completing non-`GET` responses so writes are not lost when a lambda freezes.
+4. **Multi-Student Workspace Isolation** — The primary student record lives at `db.student`; all additional signed-up/configured students receive isolated `workspace` objects inside `db.cohort[]` (independent attendance, timetable, documents, APAAR, notifications, activity, and ledger).
+
+---
+
+## 2. Repository Structure
+
+```text
+ID-exa/
+├── api/
+│   └── index.mjs                  # Vercel serverless entrypoint -> handleRequest()
+├── public/
+│   └── app/
+│       ├── index.html             # Sign in / Student sign up / Email verification
+│       ├── dashboard.html         # Student home dashboard
+│       ├── digital-id.html        # Aurora ID card + Ed25519 QR generator
+│       ├── attendance.html        # Bunk Manager + weekly timetable
+│       ├── documents.html         # Document Vault + APAAR card
+│       ├── ledger.html            # Cafe Ledger, bill QR, uploads & receipts
+│       ├── scanner.html           # Faculty / Verifier QR scanner & demos
+│       ├── canteen.html           # Canteen POS & dues board
+│       ├── admin.html             # Admin console (CRUD, notices, settings, audit)
+│       ├── verify.html            # Public standalone credential verifier
+│       ├── 404.html               # Branded not-found page
+│       └── assets/
+│           ├── css/
+│           │   ├── theme.css      # Aurora Ledger tokens (Daylight & Midnight)
+│           │   ├── ui.css         # Shared components, sheets, toasts, buttons
+│           │   ├── pages.css      # Student app screen styles
+│           │   ├── staff.css      # Scanner, canteen POS & admin console styles
+│           │   ├── external.css   # Public verifier & standalone views
+│           │   └── fonts.css      # Self-hosted @font-face declarations
+│           ├── fonts/             # Self-hosted woff2 fonts (no external CDN)
+│           │   ├── instrument-sans-latin.woff2
+│           │   ├── material-symbols-outlined.woff2
+│           │   ├── source-code-pro-latin.woff2
+│           │   └── wix-madefor-display-latin.woff2
+│           └── js/
+│               ├── app.js         # window.DS runtime (API client, theme, modals, toasts)
+│               ├── login.js       # Sign in, sign up, password meter & email verify
+│               ├── dashboard.js   # Student dashboard controller
+│               ├── digital-id.js  # QR issuing, auto-rotation, countdown & inspector
+│               ├── profile-editor.js # Profile editing & document-assisted extraction
+│               ├── attendance.js  # Bunk simulator, subject editor & timetable marks
+│               ├── documents.js   # Vault uploads, readiness, APAAR & signed downloads
+│               ├── ledger.js      # Ledger timeline, bill QR, payments & PDF downloads
+│               ├── scanner.js     # Camera/paste QR verification & demo scenarios
+│               ├── canteen.js     # POS cart, purchase billing & dues collection
+│               ├── admin.js       # Admin overview, settings, notices & audit explorer
+│               ├── admin-crud.js  # Admin CRUD for students, subjects, items & users
+│               ├── verify.js      # Public certificate verification renderer
+│               └── vendor/
+│                   └── qrcode.js  # Local QR code renderer
+├── server/
+│   ├── server.mjs                 # Complete HTTP API, static server & boot logic
+│   ├── lib/
+│   │   ├── env.mjs                # Zero-dependency .env loader
+│   │   ├── store.mjs              # Seed, persistence, RBAC helpers, audit chain
+│   │   ├── credential.mjs         # Ed25519 QR & bill token sign/verify
+│   │   ├── supabase.mjs           # Supabase PostgREST RPC adapter & sync queue
+│   │   └── pdf.mjs                # Zero-dependency PDF generator
+│   └── data/                      # Local runtime cache & uploads (git-ignored)
+├── supabase/
+│   └── migrations/
+│       └── 20261227000001_dsid_init.sql  # Tables, RLS policies & dsid_sync_state RPC
+├── scripts/
+│   └── smoke.mjs                  # Automated API smoke-test suite
+├── .env.example                   # Environment variable template
+├── package.json                   # Project scripts & metadata (Node >= 20)
+└── vercel.json                    # Redirects, API/app rewrites & security headers
+```
+
+---
+
+## 3. Application Modules & Pages
+
+### Student App (`/app/*`)
+- **Auth (`index.html`)** — Credential sign-in (email or roll number), student self-registration with password strength meter, and 6-digit email verification (Resend email mode or local verification code mode).
+- **Dashboard (`dashboard.html`)** — Dynamic greeting, identity hero card, live metric tiles (Digital ID, Attendance, Document Vault, Cafe Ledger), at-risk alerts, timetable preview, and recent activity.
+- **Digital ID (`digital-id.html`)** — Aurora identity card with live **Ed25519-signed QR** (no PII inside the token), TTL progress bar, auto-rotation, expired overlay, shareable verification URL, token inspector, and profile editor (including document-assisted profile extraction).
+- **Attendance / Bunk Manager (`attendance.html`)** — Overall attendance ring, per-subject bars and status (`safe`, `watch`, `risk`, `critical`), bunk simulator, direct present/absent/cancelled counter controls, reversible weekly timetable marking, and marksheet sync.
+- **Document Vault & APAAR (`documents.html`)** — Essential document readiness tracker, **APAAR ID** (AES-256-GCM encrypted at rest, masked by default, revealable by the student only, simulated DigiLocker link), batch uploads (PDF/PNG/JPG), short-lived HMAC-signed download URLs, and deletion.
+- **Cafe Ledger (`ledger.html`)** — Running balance hero, monthly purchases/payments summary, transaction timeline, bill document upload & signed downloads, **bill QR generation & verification**, simulated payments (UPI / Cash / Campus Wallet / Card), and downloadable PDF statements/receipts.
+
+### Staff Consoles
+- **Faculty / Verifier (`scanner.html`)** — Camera QR scanner (`getUserMedia` + `BarcodeDetector` where supported) with manual token paste fallback, demo scenarios (`valid`, `expired`, `unknown_subject`), animated verification result certificate, recent scan history, and limited student lookup.
+- **Canteen Staff (`canteen.html`)** — POS terminal with student search, menu item grid, cart, ledger purchase recording, full/partial payment collection, and dues board. No access to attendance, documents, or APAAR.
+- **Administrator (`admin.html`)** — Hash-routed console with overview metrics, students CRUD + reminders, subjects CRUD, canteen menu CRUD, staff accounts management, broadcast notices, system settings (attendance threshold, QR TTL, academic year, semester, institution details), **audit log explorer** (filter, search, hash-chain integrity banner, UTF-8 CSV export), and demo reset.
+
+### Public & System Pages
+- **Public Verifier (`verify.html?t=<token>`)** — Unauthenticated verification view that validates token signature, expiry, and registry state, displaying the certificate or specific failure reason.
+- **Not Found (`404.html`)** — Styled fallback for unknown `/app/*` paths.
+
+### Design System — Aurora Ledger
+- **Dual Themes:** Complete **Daylight** and **Midnight** modes (`data-theme`), persisted in `localStorage` under `dsid-theme`.
+- **Module Colour Hierarchy:** Distinct accents per domain (indigo for identity, teal for attendance, amber for vault, rose for ledger, mint for success, coral for alerts).
+- **Self-Hosted Typography:** Wix Madefor Display, Instrument Sans, Source Code Pro, and Material Symbols Outlined served locally from `/app/assets/fonts/`.
+
+---
+
+## 4. Quick Start (Local Development)
+
+Requirements: **Node.js ≥ 20** (no `npm install` needed — zero runtime dependencies).
 
 ```bash
-# from the repository root
-npm start                # → http://localhost:4173
-# or
-node server/server.mjs
+# 1. Configure environment variables
+cp .env.example .env
+# Edit .env with your ADMIN_EMAIL, ADMIN_PASSWORD, and Supabase credentials
+
+# 2. Start the server
+npm start
+# Or with auto-reload during development:
+npm run dev
 ```
 
-Open **http://localhost:4173** — it opens the **Sign in / Sign up** page (`/app/login.html`) directly.
+Open **http://localhost:4173** — it redirects to `/app/index.html`.
 
-### Environment variables
+---
 
-Copy `.env.example` to `.env` (already created locally, never committed) and fill in the Supabase values from your project (**Project Settings → API**):
+## 5. Environment Variables
 
-| Variable | Purpose |
+Configure these in `.env` for local runs and in **Vercel Project Settings → Environment Variables** for production/preview:
+
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `PORT` | No | `4173` | Local HTTP server port |
+| `ADMIN_EMAIL` | Yes (clean seed) | — | Initial administrator login email |
+| `ADMIN_PASSWORD` | Yes (clean seed) | — | Initial administrator password |
+| `ADMIN_NAME` | No | `Administrator` | Initial administrator display name |
+| `STUDENT_EMAIL` | No | — | Optional configured student account ensured on boot |
+| `STUDENT_PASSWORD` | No | — | Password for the configured student account |
+| `STUDENT_NAME` | No | `Student` | Display name for the configured student account |
+| `SUPABASE_URL` | For Postgres | project URL | `https://<project-ref>.supabase.co` |
+| `SUPABASE_SERVICE_ROLE_KEY` | For Postgres | — | Server-only service role key (`SUPABASE_SECRET_KEY` also accepted) |
+| `SUPABASE_STATE_ID` | No | `primary` | Snapshot row ID in `dsid_state` |
+| `DISABLE_SUPABASE` | No | `0` | Set to `1` to force local JSON storage (`server/data/db.json`) |
+| `RESEND_API_KEY` | No | — | Optional Resend API key for real signup verification emails |
+| `EMAIL_FROM` | No | `DIGITAL SMART ID <onboarding@resend.dev>` | Sender header when `RESEND_API_KEY` is set |
+| `SESSION_SECRET` | No | derived from `docUrlKey` | Optional explicit HMAC secret for session cookies |
+| `LOG_REQUESTS` | No | `0` | Set to `1` to log method, path, status, and latency |
+
+> **Security:** Never commit `.env` or expose `SUPABASE_SERVICE_ROLE_KEY` to client-side code.
+
+---
+
+## 6. Supabase Persistence & Schema
+
+Migration file: [`supabase/migrations/20261227000001_dsid_init.sql`](supabase/migrations/20261227000001_dsid_init.sql)
+
+Every write mirrors through the transactional Postgres function **`public.dsid_sync_state(p_state jsonb)`**, which updates the encrypted state snapshot (`dsid_state`) and rebuilds the normalized read-model tables atomically:
+
+| Table | Purpose |
 | --- | --- |
-| `PORT` | HTTP port (default `4173`) |
-| `SUPABASE_URL` | `https://<project-ref>.supabase.co` |
-| `SUPABASE_SERVICE_ROLE_KEY` | Server-only key used to read/write `dsid_*` tables. **Never** expose in the browser or commit it. `SUPABASE_SECRET_KEY` is also accepted. |
-| `SUPABASE_STATE_ID` | Snapshot row id (default `primary`) |
-| `DISABLE_SUPABASE` | Set to `1` to force the local JSON-file store (offline development) |
-| `LOG_REQUESTS` | Set to `1` for request logging |
+| `dsid_state` | Full app state snapshot JSONB (encrypted APAAR, PBKDF2 hashes, Ed25519 keys) |
+| `dsid_settings` | Institution & policy configuration |
+| `dsid_users` | Auth accounts and roles |
+| `dsid_students` | Primary and cohort student directory |
+| `dsid_subjects` | Subject catalog and attendance counters |
+| `dsid_timetable_slots` | Weekly timetable schedule & marks |
+| `dsid_documents` | Uploaded document metadata |
+| `dsid_canteen_items` | Canteen menu items & pricing |
+| `dsid_ledger_entries` | Student debit/credit ledger entries |
+| `dsid_receipts` | Issued payment receipts |
+| `dsid_notifications` | Per-student/system notifications |
+| `dsid_notices` | Admin broadcast notices |
+| `dsid_activity` | Activity feed entries |
+| `dsid_audit_logs` | SHA-256 hash-chained audit trail |
+| `dsid_qr_tokens` | Issued QR credential registry |
 
-If Supabase is unreachable at start-up the server automatically falls back to the local file store (`server/data/db.json`) and reports `persistence.mode = "local-fallback"` in `/api/health`.
-
----
-
-## 2. Demo accounts
-
-| Role | Name | Sign in with | Password | Lands on |
-| --- | --- | --- | --- | --- |
-| **Student** | Aarav Sharma · AIT22CS042 | `dhanush.be01@gmail.com` or `AIT22CS042` | `dhanush@123456` | `/app/dashboard.html` |
-| **Faculty / Verifier** | Dr. R. Iyer | `r.iyer@aurora.edu.in` or `faculty` | `faculty123` | `/app/scanner.html` |
-| **Canteen Staff** | Mr. S. Pawar | `canteen@aurora.edu.in` or `canteen` | `canteen123` | `/app/canteen.html` |
-| **Administrator** | Dr. Meera Nair | `admin@aurora.edu.in` or `admin` | `admin123` | `/app/admin.html` |
-
-The login screen also has one-tap demo tiles for each role (`POST /api/auth/demo`).
+All `dsid_*` tables enable Row Level Security (RLS) with no public policies and revoke privileges from `anon`/`authenticated`.
 
 ---
 
-## 3. What is included
+## 7. API Reference
 
-### Student app (`/app/`)
-- **Login** — credential sign-in, demo role tiles, password reveal, theme toggle.
-- **Dashboard** — dynamic greeting, ink identity hero, four colour-coded module cards with live values (Digital ID, Bunk Manager, Document Vault, Cafe Ledger), at-risk alert, today's/next timetable preview, recent activity.
-- **Digital ID** — aurora identity card, **live Ed25519-signed QR** (no raw personal data inside), countdown + TTL progress bar, auto-rotation, expired overlay, copy verification link, token inspector, profile edit (name/email/phone/photo).
-- **Bunk Manager (Attendance)** — overall ring, per-subject bars and risk status, **bunk simulator** (skip N classes → projected %), subject editor (present/absent/counters), weekly **timetable marking** (Present / Absent / Cancelled / Clear, reversible), sync from vault marksheet.
-- **Document Vault** — readiness tracker (have/total essentials), **APAAR card** (AES-256-GCM encrypted at rest, masked in UI, reveal of the full number for the student only, simulated DigiLocker consent link), drag-and-drop uploads (PDF/PNG/JPG ≤ 6 MB), signed 2-minute download URLs, delete.
-- **Cafe Ledger** — balance hero, monthly purchases/payments/closing summary, timeline of entries, statement preview + PDF, pay in full or part (UPI / Cash / Campus Wallet / Card, simulated), receipts with PDF download.
+All endpoints return JSON (except PDF/file streams and CSV exports). Errors follow `{ error: "CODE", message: "..." }`.
 
-### Staff consoles
-- **Faculty / Verifier** (`scanner.html`) — camera QR scanner (`getUserMedia` + `BarcodeDetector` where available, manual paste fallback), one-tap **demo scenarios** (valid / expired / tampered / unknown subject), animated scan result, **verification certificate** with signature checks and document list, recent verifications, student lookup (limited fields).
-- **Canteen Staff** (`canteen.html`) — POS with student search, item grid + cart, record purchase to ledger, collect full/partial payment, dues board with quick "collect", recent sales. **No attendance, documents or APAAR access.**
-- **Administrator** (`admin.html`) — tabbed console (hash-routed): overview stats, students CRUD + reminders, subjects CRUD, canteen menu CRUD, users management, broadcast notice, settings (attendance threshold, QR TTL, year, semester, institution), **audit log explorer** with category/status/search filters, chain verification banner and CSV export, demo reset.
-
-### Public / showcase
-- **Verifier certificate** (`/app/verify.html?t=<token>`) — standalone, unauthenticated page that verifies the token signature and renders the signed certificate or a rejection (expired, bad signature, tampered, not registered…). Includes "what the verifier can see / never sees".
-- **Showcase console** (`/`) — desktop landing page with the **Aurora Ledger** colour palette, role cards, live phone preview, flow diagram, security architecture and RBAC matrix.
-- **404 page** for unknown `/app/*` paths.
-
-### Colour grading — "Aurora Ledger"
-- Extended palette: ink navy, teal, sky/cyan, amber (vault), rose (ledger), indigo (identity), mint (success), coral (danger), warm paper.
-- Every module has its own accent hierarchy (`.tint-indigo`, `.tint-teal`, `.tint-amber`, `.tint-rose`, `.tint-mint`), tinted gradients, coloured shadows, grain overlays and glass surfaces.
-- Two complete themes toggled via `data-theme`: **Daylight** and **Midnight** (`localStorage: dsid-theme`), inherited by the phone preview iframe.
-- Self-hosted fonts (Wix Madefor Display, Instrument Sans, Source Code Pro, Material Symbols Outlined) — no CDN calls.
-
----
-
-## 4. Architecture
-
-```
-Browser (static SPA-style pages, vanilla JS · window.DS)
-   │  fetch /api/*  (HttpOnly session cookie dsid_sid)
-   ▼
-Node.js HTTP server  server/server.mjs   (zero dependencies, ESM)
-   ├─ Auth / RBAC sessions, PBKDF2 passwords
-   ├─ QR credentials  Ed25519 sign/verify (node:crypto)
-   ├─ Attendance engine, ledger engine, vault, canteen, admin
-   ├─ Hash-chained audit log (SHA-256)
-   └─ server/lib/store.mjs ── write-through sync ──► Supabase Postgres
-                                                        ├─ dsid_state (JSONB snapshot, RLS deny-all)
-                                                        ├─ dsid_users / dsid_students / dsid_subjects
-                                                        ├─ dsid_ledger_entries / dsid_receipts
-                                                        ├─ dsid_documents / dsid_canteen_items
-                                                        ├─ dsid_audit_logs / dsid_qr_tokens …
-                                                        └─ rpc: dsid_sync_state(jsonb)
-```
-
-### Supabase persistence
-
-The backend keeps an in-memory working copy for fast synchronous domain logic and persists **every write** to Supabase:
-
-1. `saveDb()` writes the local cache (`server/data/db.json`) and schedules a debounced sync.
-2. The sync calls one Postgres function, `public.dsid_sync_state(p_state jsonb)` (PostgREST RPC), which atomically
-   - upserts the full state snapshot into `dsid_state` (service-role only, RLS enabled with **no** policies), and
-   - rebuilds the normalised, queryable mirror tables `dsid_users`, `dsid_students`, `dsid_subjects`, `dsid_timetable_slots`, `dsid_documents`, `dsid_canteen_items`, `dsid_ledger_entries`, `dsid_receipts`, `dsid_notifications`, `dsid_notices`, `dsid_activity`, `dsid_audit_logs`, `dsid_qr_tokens`, `dsid_settings`.
-3. On boot, `initStore()` loads the snapshot from Supabase (falling back to local seed + first push). Restarting the server therefore keeps all changes (payments, uploaded document metadata, attendance edits, users, audit chain, **and the Ed25519 signing keys** so previously issued QR tokens remain verifiable).
-
-Connection details live only in the Node server (`.env`); the browser never talks to Supabase directly.
-
-- Project ref: **`vbqfqxajvcbjsafpuvqw`** (`https://vbqfqxajvcbjsafpuvqw.supabase.co`)
-- Migration: [`supabase/migrations/20261227000001_dsid_init.sql`](supabase/migrations/20261227000001_dsid_init.sql)
-- Health: `GET /api/health` → `persistence: { driver: "supabase", mode: "supabase", projectRef, lastSyncAt, syncing, lastError, tables }`
-
-> Uploaded document **files** are stored on the server's disk (`server/data/uploads/`) with metadata mirrored to Supabase — see [Deployment notes](#7-deployment-notes) for production guidance.
-
-### Repository layout
-
-```
-public/
-  index.html               showcase console (dark, marketing + live preview)
-  app/
-    login.html dashboard.html digital-id.html attendance.html
-    documents.html ledger.html scanner.html canteen.html admin.html
-    verify.html 404.html
-    assets/css/  theme.css ui.css pages.css staff.css external.css fonts.css
-    assets/js/   app.js (window.DS) + one script per page + vendor/qrcode.js
-    assets/fonts/*.woff2
-server/
-  server.mjs               HTTP API + static file server
-  lib/store.mjs            seed, persistence, domain helpers
-  lib/credential.mjs       Ed25519 keys, 3-part signed token
-  lib/supabase.mjs         Supabase REST adapter + sync queue
-  lib/env.mjs              tiny .env loader
-  lib/pdf.mjs              minimal PDF generator (receipts / statement / docs)
-  data/                    runtime cache + uploads (git-ignored)
-supabase/migrations/       SQL schema, RLS and dsid_sync_state RPC
-scripts/smoke.mjs          API smoke-test suite (105 checks)
-```
-
----
-
-## 5. API reference
-
-All endpoints return JSON; errors are `{ error: CODE, message }` with an appropriate status (400/401/403/404/409/410/413). Auth is a `HttpOnly; SameSite=Lax` session cookie.
-
-### Public
-| Method | Path | Description |
+### Public & System
+| Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/health` | status, audit chain, persistence (Supabase) info |
-| GET | `/api/public/institution` | institution profile |
-| GET | `/api/id/public-key` | Ed25519 public key PEM, `kid`, fingerprint |
-| GET | `/api/.well-known/jwks.json` | public JWK set |
-| POST | `/api/verify-qr` (alias `/api/verify`) | verify a token; works with or without a session |
+| `GET` | `/api/health` | Service status, audit chain integrity, and Supabase persistence state |
+| `GET` | `/api/public/institution` | Institution metadata, departments, and email verification mode |
+| `GET` | `/api/id/public-key` | Ed25519 public key PEM, `kid`, and fingerprint |
+| `GET` | `/api/.well-known/jwks.json` | Public JWK Set for external signature verification |
+| `POST` | `/api/verify-qr` (alias `/api/verify`) | Verify a signed QR token (authenticated or public) |
 
-### Auth & profile
-| Method | Path | Description |
+### Authentication & Profile
+| Method | Endpoint | Description |
 | --- | --- | --- |
-| POST | `/api/auth/login` | `{identifier, password}` → user + redirect |
-| POST | `/api/auth/demo` | `{role}` one-tap demo session |
-| POST | `/api/auth/logout` | destroy session |
-| GET | `/api/auth/session` | current session |
-| GET / PUT | `/api/students/me` | profile + summary; edit name/email/phone/photo |
-| GET | `/api/notifications`, `/api/activity` | notifications and activity feed |
-| POST | `/api/notifications/read-all`, `/api/notifications/:id/read` | mark read |
+| `POST` | `/api/auth/login` | Sign in with `{ identifier, password }`; sets `dsid_sid` cookie |
+| `POST` | `/api/auth/signup` | Register a new student account & issue 6-digit verification code |
+| `POST` | `/api/auth/verify-email` | Verify student email with `{ email, code }` and start session |
+| `POST` | `/api/auth/resend-verification` | Re-issue verification code (30s cooldown) |
+| `POST` | `/api/auth/demo` | Disabled (`403 DEMO_DISABLED`) |
+| `POST` | `/api/auth/logout` | Clear active session & cookie |
+| `GET` | `/api/auth/session` | Inspect current authenticated user |
+| `GET` / `PUT` | `/api/students/me` | Fetch or update the signed-in student's profile |
+| `POST` | `/api/students/me/extract-profile` | Extract profile details from an uploaded document |
+| `GET` | `/api/notifications` | List notifications |
+| `POST` | `/api/notifications/read-all` | Mark all notifications as read |
+| `POST` | `/api/notifications/:id/read` | Mark a single notification as read |
+| `GET` | `/api/activity` | Recent activity feed |
 
-### Digital ID / QR
-| Method | Path | Description |
+### Digital ID & QR Credentials
+| Method | Endpoint | Description |
 | --- | --- | --- |
-| POST | `/api/qr-token` (alias `/api/id/credential`) | issue short-lived signed token `{scenario?: valid\|expired\|unknown_subject}` |
-| POST | `/api/verify-qr` | `{token}` → `{valid, reason, certificate?}` |
+| `POST` | `/api/qr-token` (alias `/api/id/credential`) | Issue short-lived Ed25519-signed QR token |
+| `POST` | `/api/verify-qr` (alias `/api/verify`) | Verify QR token signature, expiry, and registry entry |
 
 ### Attendance (Bunk Manager)
-| Method | Path | Description |
+| Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/attendance/me` | subjects, overall, timetable, at-risk list |
-| PATCH | `/api/attendance/subjects/:id` | `{attended, held}` |
-| POST | `/api/attendance/subjects/:id/mark` | `{action: present\|absent\|cancelled}` |
-| PATCH | `/api/attendance/timetable/:slotId` | `{status: present\|absent\|cancelled\|null}` (reversible) |
-| POST | `/api/attendance/sync-from-documents` | sync subject list from marksheet doc |
+| `GET` | `/api/attendance/me` | Subjects, overall metrics, timetable, and at-risk flags |
+| `PATCH` | `/api/attendance/subjects/:id` | Update attended/held counters |
+| `POST` | `/api/attendance/subjects/:id/mark` | Mark `present`, `absent`, or `cancelled` |
+| `PATCH` | `/api/attendance/timetable/:slotId` | Set/clear a timetable slot status |
+| `POST` | `/api/attendance/sync-from-documents` | Sync subjects from vault marksheet |
 
 ### Document Vault & APAAR
-| Method | Path | Description |
+| Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/documents` | documents, readiness, APAAR (masked + full for student) |
-| POST | `/api/documents` | `{files:[{name, category, dataBase64}]}` ≤ 6 files, ≤ 6 MB, PDF/PNG/JPG |
-| DELETE | `/api/documents/:id` | remove document |
-| POST | `/api/documents/:id/download` | issue signed URL valid 120 s |
-| GET | `/api/documents/:id/file?exp&grant&sig` | stream file (HMAC-signed, 403 invalid / 410 expired) |
-| POST | `/api/apaar/link` | `{consent:true}` simulated DigiLocker link |
+| `GET` | `/api/documents` | List documents, essential readiness, and APAAR status |
+| `POST` | `/api/documents` | Upload base64 documents (PDF/PNG/JPG) |
+| `DELETE` | `/api/documents/:id` | Delete a document |
+| `POST` | `/api/documents/:id/download` | Issue short-lived HMAC-signed download URL |
+| `GET` | `/api/documents/:id/file` | Stream document after verifying signed query parameters |
+| `POST` | `/api/apaar/link` | Simulated DigiLocker APAAR link (AES-256-GCM encrypted) |
 
-### Cafe Ledger & payments
-| Method | Path | Description |
+### Cafe Ledger, Bill QR & Payments
+| Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/ledger/me`, `/api/ledger/:studentId` | ledger for the student / authorised staff |
-| GET | `/api/ledger/me/bill`, `/api/ledger/me/bill.pdf` | statement JSON / PDF |
-| POST | `/api/payment` (alias `/api/ledger/pay`) | `{amount, method?, note?, studentId?}` full or partial |
-| GET | `/api/receipts/:id/pdf` | payment receipt PDF |
+| `GET` | `/api/ledger/me`, `/api/ledger/:studentId` | Fetch student ledger summary, entries, and receipts |
+| `POST` | `/api/ledger/bill-qr` | Issue signed bill QR token |
+| `POST` | `/api/ledger/bill-qr/verify` | Verify a bill QR token |
+| `POST` | `/api/ledger/bills` | Upload/attach a bill document to a ledger entry |
+| `POST` | `/api/ledger/bills/:entryId/download` | Issue signed URL for an attached bill file |
+| `GET` | `/api/ledger/bills/:entryId/file` | Stream an attached bill file via signed URL |
+| `GET` | `/api/ledger/me/bill` | Statement JSON |
+| `GET` | `/api/ledger/me/bill.pdf` | Downloadable PDF statement |
+| `POST` | `/api/payment` (alias `/api/ledger/pay`) | Record full or partial payment |
+| `GET` | `/api/receipts/:id/pdf` | Downloadable PDF payment receipt |
 
-### Canteen POS & lookup
-| Method | Path | Description |
+### Canteen POS & Lookup
+| Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/canteen/items` | menu (any signed-in role) |
-| GET | `/api/students/lookup?q=` | student search (faculty/canteen/admin; canteen gets no attendance) |
-| POST | `/api/purchase` | `{studentId, items:[{itemId, qty}]}` |
-| GET | `/api/canteen/dues` | outstanding dues board |
+| `GET` | `/api/canteen/items` | List canteen menu items |
+| `GET` | `/api/students/lookup` | Search students (role-scoped fields) |
+| `POST` | `/api/purchase` | Record a POS purchase to a student ledger |
+| `GET` | `/api/canteen/dues` | Outstanding dues board |
 
-### Admin (role `admin`)
-| Method | Path | Description |
+### Administrator (`admin` role only)
+| Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/admin/dashboard` | stats, notices, recent audit, chain status |
-| GET/POST/PUT/DELETE | `/api/admin/students[/:id]` | student CRUD; `POST /:id/remind` `{type:'dues'\|'attendance'}` |
-| POST/PUT/DELETE | `/api/admin/subjects[/:id]` | subject CRUD (subjects + timetable slots) |
-| POST/PUT/DELETE | `/api/admin/canteen/items[/:id]` | menu CRUD (price, category, availability) |
-| GET/POST/DELETE | `/api/admin/users[/:id]` | staff accounts (PBKDF2 hashed) |
-| GET | `/api/admin/logs?category=&status=&q=&limit=` | audit explorer |
-| GET | `/api/admin/logs/export?…` | CSV export (UTF-8 BOM) |
-| POST | `/api/admin/notice` | broadcast `{title, message}` |
-| GET / PUT | `/api/admin/settings` | threshold, QR TTL, year, semester, institution |
-| POST | `/api/demo/reset` | restore seeded demo state (any signed-in role) |
+| `GET` | `/api/admin/dashboard` | KPIs, notices, recent audit logs, and chain status |
+| `GET` / `POST` / `PUT` / `DELETE` | `/api/admin/students[/:id]` | Student CRUD |
+| `POST` | `/api/admin/students/:id/remind` | Send dues or attendance reminder |
+| `POST` / `PUT` / `DELETE` | `/api/admin/subjects[/:id]` | Subject CRUD |
+| `POST` / `PUT` / `DELETE` | `/api/admin/canteen/items[/:id]` | Menu item CRUD |
+| `GET` / `POST` / `DELETE` | `/api/admin/users[/:id]` | Manage staff/user accounts |
+| `GET` | `/api/admin/logs` | Search/filter audit logs |
+| `GET` | `/api/admin/logs/export` | Export audit logs as UTF-8 BOM CSV |
+| `POST` | `/api/admin/notice` | Broadcast an announcement |
+| `GET` / `PUT` | `/api/admin/settings` | Manage institution details, threshold, and QR TTL |
+| `POST` | `/api/demo/reset` | Reset application state (signed-in users) |
 
 ---
 
-## 6. Security guardrails
+## 8. Security & Privacy Architecture
 
-| Guardrail | Implementation |
+| Control | Implementation |
 | --- | --- |
-| **QR privacy** | QR encodes only `…/app/verify.html?t=<token>`. The token payload is `{v, iss, jti, iat, exp, nonce}` — **no name, roll number, APAAR or documents**. Identity is resolved server-side after signature verification. |
-| **Signed credentials** | Real **Ed25519** (`EdDSA`) signatures over `base64url(header).base64url(payload)`; key id (`kid`) + fingerprint exposed via JWKS for offline verification. Tests verify with the public key. |
-| **Short-lived + registry** | Tokens expire after `qrTtlSeconds` (default 120 s, admin-configurable 30–600 s). Every `jti` is registered server-side; expired, unknown, tampered and unregistered tokens are rejected with distinct reasons. |
-| **APAAR protection** | AES-256-GCM encrypted at rest (`student.apaar.enc`); masked (`XXXX-XXXX-9012`) in UI, certificates, faculty view and audit logs. Only the student can reveal the full number in the vault. |
-| **Passwords** | PBKDF2-SHA256, 120 000 iterations, per-user salt, constant-time comparison. Never returned by any API. |
-| **Sessions & RBAC** | Random 192-bit session ids stored server-side, `HttpOnly; SameSite=Lax` cookie; every route enforces allowed roles. Canteen staff never receive attendance/documents; faculty never receive APAAR/documents/finances; students only their own records. |
-| **Signed document URLs** | Downloads require a 120 s HMAC-SHA256 signed URL bound to document id, expiry and grantee; expired links return `410`, tampered signatures `403`. |
-| **Tamper-evident audit** | Every login, scan (success **and** failure), document action, attendance edit, ledger change, admin CRUD and settings change is appended to a SHA-256 hash chain (`prev` → `hash`). `/api/health`, the admin banner and `verifyAuditChain()` recompute the chain. Logs mirror to `dsid_audit_logs` in Supabase. |
-| **Upload limits** | PDF/PNG/JPG only, ≤ 6 MB each, ≤ 6 files per batch, safe stored filenames, `Content-Disposition: inline` with sanitised names. |
-| **Input validation** | Length caps, enum checks, numeric bounds, email/phone/roll regexes, ownership checks and clear error codes on every mutating route. |
-| **Transport** | Local demo is HTTP on `localhost`. In production terminate TLS (HTTPS) in front of the server — see below. |
-| **Secrets** | Supabase service-role key, `.env` and `server/data/` are git-ignored. The browser bundle contains no secrets. |
+| **Zero-PII QR Payloads** | QR codes contain only `.../app/verify.html?t=<token>`. The token carries `{ v, iss, jti, iat, exp, nonce }` — identity is resolved server-side after verification. |
+| **Ed25519 Signing** | Real `EdDSA` signatures using `node:crypto`. Public key and `kid` are published at `/api/.well-known/jwks.json`. |
+| **Short-Lived Credentials** | Configurable TTL (`30–600s`, default `120s`) with server-side `jti` registry checks. |
+| **Encrypted APAAR** | AES-256-GCM encryption at rest; masked (`XXXX-XXXX-1234`) everywhere except explicit student reveal. |
+| **Password Hashing** | PBKDF2-SHA256 (120,000 iterations), per-user random salt, constant-time `timingSafeEqual` verification. |
+| **Stateless Signed Sessions** | HMAC-SHA256-signed `dsid_sid` cookies (`HttpOnly`, `SameSite=Lax`, `Secure` on Vercel) plus strict per-route RBAC. |
+| **Signed File URLs** | Document and bill downloads use short-lived HMAC-SHA256 signed query strings (`403` invalid, `410` expired). |
+| **Tamper-Evident Audit Chain** | SHA-256 hash chain (`prev` → `hash`) verified by `/api/health` and the Admin Console. |
+| **Resilient Serverless Boot** | `ensureBoot()` clears failed promises and `handleRequest()` returns structured JSON `500 BOOT_FAILED` instead of unhandled crashes. |
+| **Security Headers** | `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on `/api/*`. |
 
 ---
 
-## 7. Deployment & testing notes
+## 9. Vercel Deployment & Routing
 
-### Running in production
-1. **HTTPS is mandatory** for real use: browsers only allow camera access (`getUserMedia`) and secure cookies in a secure context. Put the Node server behind a TLS-terminating reverse proxy (Caddy, Nginx, Render/Railway/Fly.io) and set `Secure` on the session cookie (or run behind a proxy that forwards `X-Forwarded-Proto: https`).
-2. **Secrets**: set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` as environment variables on the host. Rotate the service-role key if it is ever exposed. Never commit `.env`.
-3. **Supabase**: the `dsid_*` tables have RLS enabled with no policies and privileges revoked from `anon`/`authenticated`; only the server's service-role key can read/write them. Apply `supabase/migrations/20261227000001_dsid_init.sql` (already applied to project `vbqfqxajvcbjsafpuvqw`).
-4. **Uploads**: the demo stores files on local disk. For multi-instance/serverless hosting, move `UPLOAD_DIR` to a persistent volume or a private Supabase Storage bucket and keep serving through the signed-URL endpoint.
-5. **Camera scanning** needs `https://` (or `localhost`). When `BarcodeDetector` is unavailable the scanner gracefully falls back to manual token paste.
-6. **Reset before a live demo**: Account sheet → *Reset demo data*, or `POST /api/demo/reset`.
+The project is deployed on Vercel via `api/index.mjs` and `vercel.json`:
 
-### Testing
+- **Production URL:** https://id-exa.vercel.app
+- **Redirects:** `/` → `/app/index.html`, `/app` → `/app/index.html`, `/app/login` → `/app/index.html`, `/verify` → `/app/verify.html`
+- **Rewrites:** `/api/(.*)` → `/api/index.mjs`, `/app/([a-zA-Z0-9-]+)` → `/app/$1.html`
+- **Headers:** `no-store` / `nosniff` / `no-referrer` on `/api/*`, 24h cache on `/app/assets/fonts/*`
+
+> **Production file uploads note:** Serverless `/tmp` storage is ephemeral. For long-term persistence of uploaded PDFs/images in production, move `UPLOAD_DIR` to persistent object storage (such as a private Supabase Storage bucket) while continuing to serve files through the signed-URL endpoints.
+
+---
+
+## 10. Testing
+
 ```bash
-npm start                  # terminal 1 — server on :4173
-npm test                   # terminal 2 — 105-check API smoke suite
-```
-The smoke suite exercises login/RBAC, QR issuing + verification with real public-key checks (valid, expired, tampered, unknown subject), attendance math, document upload/download/expiry, APAAR linking, payments, canteen, admin CRUD, audit chain and CSV export, then resets the demo data.
+# Terminal 1
+npm start
 
-Manual checks worth trying:
-- Digital ID → scan the QR with the faculty console (or open the verification link) → certificate renders; wait 2 minutes → **expired** rejection.
-- Faculty console → demo scenario tiles → expired / tampered / unknown subject.
-- Ledger → pay ₹20 (partial) → balance updates to ₹50, receipt downloadable as PDF.
-- Vault → link APAAR (simulated DigiLocker) → full number only visible after pressing the eye.
-- Admin → audit logs → filter, export CSV, verify the chain banner stays green after every action.
+# Terminal 2
+npm test   # runs scripts/smoke.mjs
+```
 
 ---
 
-## 8. License
+## 11. License
 
-MIT — demo/educational project. DigiLocker, APAAR, UPI and payment gateway interactions are simulated and no real government or financial systems are contacted.
+MIT — educational and demonstration project. DigiLocker, APAAR, UPI, and payment gateway integrations are simulated.
