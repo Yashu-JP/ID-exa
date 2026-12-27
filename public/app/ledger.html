@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="daylight">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#3B0A1C">
+  <title>Cafe Ledger · DIGITAL SMART ID</title>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('dsid-theme')||'daylight'}catch(e){}</script>
+  <link rel="stylesheet" href="assets/css/theme.css">
+  <link rel="stylesheet" href="assets/css/ui.css">
+  <link rel="stylesheet" href="assets/css/pages.css">
+</head>
+<body>
+  <div class="app tint-rose">
+    <header class="topbar" id="topbar"></header>
+    <main class="main">
+      <div class="page-head enter">
+        <div>
+          <div class="page-eyebrow"><span class="icon">restaurant</span>Cafe Ledger</div>
+          <h1 class="page-title">Canteen account</h1>
+          <p class="page-sub" id="ledgerSub">Track canteen purchases, pay in full or in part, and download receipts instantly.</p>
+        </div>
+      </div>
+
+      <section id="ledgerHero" class="enter-2" aria-label="Ledger balance">
+        <div class="card ink ledger-hero"><div class="skeleton" style="height:210px;background:rgba(255,255,255,.12)"></div></div>
+      </section>
+
+      <section aria-label="Ledger activity">
+        <div class="section-head">
+          <div>
+            <div class="section-title">Activity</div>
+            <div class="section-sub" id="entrySub">Newest first · purchases and payments in one timeline</div>
+          </div>
+          <span class="tag rose" id="entryCount">—</span>
+        </div>
+        <div class="card" id="entryCard" style="padding:12px 15px">
+          <div class="stack" id="entryList" style="gap:8px">
+            <div class="skeleton" style="height:58px;border-radius:14px"></div>
+            <div class="skeleton" style="height:58px;border-radius:14px"></div>
+            <div class="skeleton" style="height:58px;border-radius:14px"></div>
+          </div>
+        </div>
+      </section>
+
+      <section aria-label="Receipts">
+        <div class="section-head">
+          <div>
+            <div class="section-title">Receipts</div>
+            <div class="section-sub">Tap a receipt to view it or download the PDF</div>
+          </div>
+          <span class="tag mint" id="receiptCount">—</span>
+        </div>
+        <div class="stack" id="receiptList" style="gap:8px"></div>
+      </section>
+
+      <section class="card" aria-label="Monthly statement">
+        <div class="section-head" style="margin-bottom:10px">
+          <div>
+            <div class="section-title">Monthly statement</div>
+            <div class="section-sub" id="stmtSub">A signed summary of this billing cycle</div>
+          </div>
+          <span class="bubble rose sm"><span class="icon">receipt_long</span></span>
+        </div>
+        <div id="stmtBox"><div class="skeleton" style="height:72px"></div></div>
+        <div style="height:10px"></div>
+        <div class="inline-actions">
+          <button type="button" class="btn soft grow" id="previewBillBtn"><span class="icon">visibility</span>Preview bill</button>
+          <button type="button" class="btn dark grow" id="downloadBillBtn"><span class="icon">picture_as_pdf</span>Download PDF</button>
+        </div>
+      </section>
+
+      <section class="card" aria-label="How payments work here">
+        <div class="notice info">
+          <span class="icon">info</span>
+          <span><b>Simulated payments.</b> UPI, cards and wallets are recorded locally to demonstrate full and partial settlement — no real money moves and no payment gateway is contacted.</span>
+        </div>
+      </section>
+    </main>
+    <div class="dock-wrap"><nav class="dock" id="dock" aria-label="Primary navigation"></nav></div>
+  </div>
+
+  <script src="assets/js/app.js"></script>
+  <script src="assets/js/ledger.js"></script>
+</body>
+</html>

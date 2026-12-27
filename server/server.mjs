@@ -21,8 +21,10 @@ import {
   attendancePayload, computeSubject, overall, ledgerSummary, liveLedgerPayload, liveBalance,
   cohortBalance, totalCanteenDues, belowThresholdCount, listStudents, getApaarPlain, apaarPublic, maskApaar,
   documentsPayload, placeholderDocumentBuffer, round2, DAY, HOUR, MIN,
+  initPersistence, persistNow,
 } from './lib/store.mjs';
 import { signToken, verifyToken } from './lib/credential.mjs';
+import { persistenceInfo, supabaseConfig, flushSync } from './lib/supabase.mjs';
 import { makeSimplePdf } from './lib/pdf.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -485,6 +487,7 @@ route('GET', '/api/health', ({ res }) => {
     ok: true, app: 'digital-smart-id', mode: 'local-simulation', version: d.meta.version,
     time: Date.now(), seededAt: d.meta.seededAt,
     roles: Object.keys(ROLE_HOME), auditChain: verifyAuditChain().ok,
+    persistence: persistenceInfo(),
   });
 });
 
@@ -1526,7 +1529,7 @@ route('GET', '/api/admin/logs/export', ({ res, user, query }) => {
   const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const header = ['id', 'timestamp', 'actor', 'role', 'action', 'status', 'ref', 'detail', 'prev_hash', 'hash'];
   const rows = logs.map((l) => [l.id, new Date(l.at).toISOString(), l.actor, l.role, l.action, l.status, l.ref, l.detail, l.prev, l.hash].map(esc).join(','));
-  const csv = `\uFEFF${header.join(',')}\r\n${rows.join('\r\n')}\r\n`;
+  const csv = `\uFEFF${header.map(esc).join(',')}\r\n${rows.join('\r\n')}\r\n`;
   audit('admin.export', `Audit logs exported · ${logs.length} entries`, actor(user));
   saveDb();
   send(res, 200, csv, {
@@ -1616,11 +1619,13 @@ route('PUT', '/api/admin/settings', async ({ req, res, user }) => {
 
 /* ---- demo reset ---- */
 
-route('POST', '/api/demo/reset', ({ res, user }) => {
+route('POST', '/api/demo/reset', async ({ res, user }) => {
   resetDb();
   audit('demo.reset', 'Demo data restored to the seeded state', actor(user));
   saveDb();
-  sendJson(res, 200, { ok: true, seededAt: getDb().meta.seededAt });
+  // wait for the snapshot to land in Supabase before confirming (best-effort)
+  try { await flushSync(); } catch (_) { /* local cache is already saved */ }
+  sendJson(res, 200, { ok: true, seededAt: getDb().meta.seededAt, persistence: persistenceInfo() });
 });
 
 /* --------------------------- static files -------------------------- */
@@ -1747,16 +1752,18 @@ const server = http.createServer(async (req, res) => {
 
 /* ------------------------------ boot ------------------------------- */
 
-loadDb();
 ensureDirs();
+const boot = await initPersistence();
 server.listen(PORT, HOST, () => {
   const d = getDb();
+  const p = persistenceInfo();
   console.log('');
-  console.log('  DIGITAL SMART ID — local simulation backend');
+  console.log('  DIGITAL SMART ID — campus identity platform backend');
   console.log(`  App       : http://localhost:${PORT}/app/login.html`);
   console.log(`  Showcase  : http://localhost:${PORT}/`);
   console.log(`  API       : http://localhost:${PORT}/api/health`);
-  console.log(`  Storage   : ${path.relative(process.cwd(), DATA_DIR) || DATA_DIR}`);
+  console.log(`  Storage   : ${path.relative(process.cwd(), DATA_DIR) || DATA_DIR} (local cache + uploads)`);
+  console.log(`  Database  : ${p.mode}${p.projectRef ? ` · Supabase project ${p.projectRef}` : ''}${boot.source ? ` · ${boot.source}` : ''}`);
   console.log(`  Ed25519   : kid ${d.keys.kid} · fingerprint ${d.keys.fingerprint}`);
   console.log('');
 });
@@ -1766,5 +1773,15 @@ function ensureDirs() {
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 }
 
-process.on('SIGINT', () => { try { saveDb(); } catch (_) {} process.exit(0); });
-process.on('SIGTERM', () => { try { saveDb(); } catch (_) {} process.exit(0); });
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  try {
+    saveDb();
+    await Promise.race([flushSync(), new Promise((r) => setTimeout(r, 2500))]);
+  } catch (_) { /* ignore */ }
+  process.exit(0);
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

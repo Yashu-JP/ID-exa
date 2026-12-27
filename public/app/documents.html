@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="daylight">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#3A2506">
+  <title>Document Vault · DIGITAL SMART ID</title>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('dsid-theme')||'daylight'}catch(e){}</script>
+  <link rel="stylesheet" href="assets/css/theme.css">
+  <link rel="stylesheet" href="assets/css/ui.css">
+  <link rel="stylesheet" href="assets/css/pages.css">
+</head>
+<body>
+  <div class="app tint-amber">
+    <header class="topbar" id="topbar"></header>
+    <main class="main">
+      <div class="page-head enter">
+        <div>
+          <div class="page-eyebrow"><span class="icon">folder_managed</span>Document Vault</div>
+          <h1 class="page-title">Documents</h1>
+          <p class="page-sub" id="vaultSub">Your verified certificates, IDs and records — encrypted, private and ready when you need them.</p>
+        </div>
+      </div>
+
+      <section id="vaultHero" class="enter-2" aria-label="Vault readiness">
+        <div class="card ink ready-hero">
+          <div class="skeleton" style="height:150px;background:rgba(255,255,255,.12)"></div>
+        </div>
+      </section>
+
+      <section id="apaarCard" class="card apaar-card enter-3" aria-label="APAAR / ABC ID"></section>
+
+      <section class="card" aria-label="Upload documents">
+        <div class="section-head">
+          <div>
+            <div class="section-title">Add to your vault</div>
+            <div class="section-sub">PDF, PNG or JPG · up to 6 MB each · 6 files per batch</div>
+          </div>
+          <span class="bubble amber sm"><span class="icon">cloud_upload</span></span>
+        </div>
+
+        <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="Choose files to upload">
+          <span class="bubble amber lg"><span class="icon">upload_file</span></span>
+          <b style="font-size:13px">Drop files here or tap to browse</b>
+          <span class="section-sub" style="margin:0">Every upload is scanned, stored privately and linked to your credential.</span>
+        </div>
+        <input type="file" id="fileInput" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" multiple hidden>
+
+        <div class="field" style="margin-top:12px">
+          <label for="upCategory">Category for new uploads</label>
+          <select class="select" id="upCategory"></select>
+        </div>
+
+        <div id="queueWrap" hidden style="margin-top:12px">
+          <div class="section-head" style="margin-bottom:8px">
+            <div class="section-title" style="font-size:12.5px">Upload queue</div>
+            <button type="button" class="btn xs ghost" id="clearQueue">Clear</button>
+          </div>
+          <div class="queue-list" id="queueList"></div>
+          <div style="height:10px"></div>
+          <button type="button" class="btn primary w-full" id="uploadBtn"><span class="icon">cloud_upload</span>Upload to vault</button>
+        </div>
+
+        <div class="notice info" style="margin-top:12px">
+          <span class="icon">info</span>
+          <span>Uploads in this demo are validated in the browser <b>and</b> on the server: extension whitelist, MIME type, 6 MB size cap and per-batch limits.</span>
+        </div>
+      </section>
+
+      <section aria-label="Stored documents">
+        <div class="section-head">
+          <div>
+            <div class="section-title">Stored documents</div>
+            <div class="section-sub">Tap the download icon to request a signed, expiring link</div>
+          </div>
+          <span class="tag amber" id="docCount">—</span>
+        </div>
+        <div class="stack" id="docList" style="gap:8px">
+          <div class="skeleton" style="height:66px;border-radius:16px"></div>
+          <div class="skeleton" style="height:66px;border-radius:16px"></div>
+          <div class="skeleton" style="height:66px;border-radius:16px"></div>
+        </div>
+      </section>
+
+      <section class="card" aria-label="How your vault stays private">
+        <div class="section-head" style="margin-bottom:10px">
+          <div><div class="section-title">Privacy by design</div><div class="section-sub">What happens behind every tile</div></div>
+          <span class="bubble mint sm"><span class="icon">shield_lock</span></span>
+        </div>
+        <div>
+          <div class="list-item">
+            <span class="bubble mint"><span class="icon">lock</span></span>
+            <div class="grow"><div class="title">Private storage</div><div class="sub">Files are never served statically — only through short-lived signed URLs.</div></div>
+          </div>
+          <div class="list-item">
+            <span class="bubble amber"><span class="icon">schedule</span></span>
+            <div class="grow"><div class="title">120-second download grants</div><div class="sub">Each link is HMAC-signed and bound to you. Expired links return <code>410</code>, tampered links <code>403</code>.</div></div>
+          </div>
+          <div class="list-item">
+            <span class="bubble indigo"><span class="icon">fingerprint</span></span>
+            <div class="grow"><div class="title">APAAR protected</div><div class="sub">Encrypted at rest with AES-256-GCM and masked on every screen except this vault.</div></div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <div class="dock-wrap"><nav class="dock" id="dock" aria-label="Primary navigation"></nav></div>
+  </div>
+
+  <script src="assets/js/app.js"></script>
+  <script src="assets/js/documents.js"></script>
+</body>
+</html>

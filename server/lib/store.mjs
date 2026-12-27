@@ -14,6 +14,9 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createKeyMaterial } from './credential.mjs';
 import { makeSimplePdf } from './pdf.mjs';
+import {
+  supabaseConfig, pullState, pushState, configureSync, scheduleSync, flushSync, markLocalMode, markSupabaseMode,
+} from './supabase.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -515,14 +518,66 @@ export function ensureDirs() {
 export function saveDb() {
   if (!db) return;
   ensureDirs();
-  const tmp = `${DB_FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(db, null, 2), 'utf8');
-  fs.renameSync(tmp, DB_FILE);
+  // Local cache first (fast, atomic) …
+  try {
+    const tmp = `${DB_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(db, null, 2), 'utf8');
+    fs.renameSync(tmp, DB_FILE);
+  } catch (e) {
+    console.error('[store] could not write local cache:', e.message);
+  }
+  // … then queue the write-through sync to Supabase Postgres.
+  scheduleSync(db);
 }
 
 export function getDb() {
   if (!db) loadDb();
   return db;
+}
+
+/**
+ * Boot-time persistence initialisation (async).
+ *  - Supabase configured  → pull the snapshot; seed + push when the project has none yet.
+ *  - Supabase disabled    → local db.json only.
+ *  - Supabase unreachable → keep the local cache/seed and run in "local-fallback" mode.
+ */
+export async function initPersistence() {
+  ensureDirs();
+  configureSync({ getState: () => db });
+  if (!supabaseConfig.configured) {
+    loadDb();
+    markLocalMode(supabaseConfig.disabled ? 'disabled' : 'unconfigured');
+    return { mode: 'local' };
+  }
+  try {
+    const remote = await pullState();
+    if (remote && remote.meta && remote.meta.version === DB_VERSION) {
+      db = remote;
+      if (!db.sessions) db.sessions = {};
+      markSupabaseMode();
+      // refresh the local cache to mirror what we pulled
+      const tmp = `${DB_FILE}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(db, null, 2), 'utf8');
+      fs.renameSync(tmp, DB_FILE);
+      return { mode: 'supabase', source: 'remote' };
+    }
+    // Project is reachable but empty (or from an older schema version): seed and push.
+    loadDb();
+    markSupabaseMode();
+    await pushState(db);
+    return { mode: 'supabase', source: 'seed' };
+  } catch (e) {
+    console.error('[supabase] unavailable at boot, using local store:', e.message);
+    loadDb();
+    markLocalMode(e.message);
+    return { mode: 'local-fallback', error: e.message };
+  }
+}
+
+/** Persist immediately and wait for Supabase to acknowledge (used by /api/demo/reset). */
+export async function persistNow() {
+  saveDb();
+  return flushSync();
 }
 
 export function loadDb() {

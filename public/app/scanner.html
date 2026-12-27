@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="daylight">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0B1638">
+  <title>Verifier Console · DIGITAL SMART ID</title>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('dsid-theme')||'daylight'}catch(e){}</script>
+  <link rel="stylesheet" href="assets/css/theme.css">
+  <link rel="stylesheet" href="assets/css/ui.css">
+  <link rel="stylesheet" href="assets/css/pages.css">
+  <link rel="stylesheet" href="assets/css/staff.css">
+</head>
+<body>
+  <div class="app tint-indigo">
+    <header class="topbar" id="topbar"></header>
+    <main class="main">
+      <div class="page-head enter">
+        <div>
+          <div class="page-eyebrow"><span class="icon">qr_code_scanner</span>Faculty · Verifier</div>
+          <h1 class="page-title">Verify a student</h1>
+          <p class="page-sub" id="scanSub">Scan a live QR or try a demo scenario — every attempt is written to the audit chain.</p>
+        </div>
+      </div>
+
+      <div class="seg fill scan-tabs" id="scanTabs" role="tablist" aria-label="Verifier mode">
+        <button type="button" role="tab" data-tab="scan" aria-selected="true" aria-controls="scanPanel"><span class="icon">qr_code_scanner</span>Scan QR</button>
+        <button type="button" role="tab" data-tab="lookup" aria-selected="false" aria-controls="lookupPanel"><span class="icon">groups</span>Student lookup</button>
+      </div>
+
+      <section id="scanPanel" role="tabpanel" aria-label="Scan and verify" style="display:flex;flex-direction:column;gap:14px">
+        <div class="card scanner-card enter-2">
+          <div class="scanner-stage idle" id="stage">
+            <video id="cam" playsinline muted></video>
+            <div class="reticle" aria-hidden="true"><div class="scanner-reticle"><span></span><span></span><span></span><span></span><i></i></div></div>
+            <div class="stage-idle idle-hint">
+              <span class="icon">qr_code_scanner</span>
+              <b>Camera scanner is off</b>
+              <span>Start the camera and hold the student's Digital ID QR inside the frame. No camera? Paste a token or use a demo scenario below.</span>
+            </div>
+            <div class="scanner-msg" id="camMsg" hidden></div>
+          </div>
+          <div class="scan-controls">
+            <button type="button" class="btn primary" id="camBtn"><span class="icon">photo_camera</span>Start camera</button>
+            <button type="button" class="btn soft" id="sampleBtn"><span class="icon">casino</span>New sample token</button>
+          </div>
+          <div class="scan-paste">
+            <input class="input" id="tokenInput" type="text" placeholder="Paste token or verification link…" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Credential token or verification link">
+            <button type="button" class="btn dark" id="verifyBtn"><span class="icon">verified_user</span>Verify</button>
+          </div>
+        </div>
+
+        <section class="card section-card" aria-label="Demo scenarios">
+          <div class="section-head" style="margin-bottom:0">
+            <div>
+              <div class="section-title">Demo scenarios</div>
+              <div class="section-sub">Issue a sample credential and verify it — no second device needed</div>
+            </div>
+            <span class="bubble indigo sm"><span class="icon">science</span></span>
+          </div>
+          <div class="scenario-grid" id="scenarioGrid">
+            <button type="button" class="scenario-btn valid" data-scenario="valid"><span class="icon">verified</span><span>Valid credential<small>Signed, active, registered</small></span></button>
+            <button type="button" class="scenario-btn expired" data-scenario="expired"><span class="icon">timer_off</span><span>Expired token<small>Past its 120 s window</small></span></button>
+            <button type="button" class="scenario-btn tampered" data-scenario="tampered"><span class="icon">gpp_maybe</span><span>Tampered token<small>Signature altered after signing</small></span></button>
+            <button type="button" class="scenario-btn unknown" data-scenario="unknown_subject"><span class="icon">person_off</span><span>Unknown subject<small>Valid signature, no student record</small></span></button>
+          </div>
+          <div class="notice info">
+            <span class="icon">info</span>
+            <span>Tokens carry <b>no personal data</b> — only a signed key id, random token id and timestamps. Identity is resolved server-side after the Ed25519 signature checks out.</span>
+          </div>
+        </section>
+
+        <section id="resultHost" aria-live="polite" aria-label="Verification result"></section>
+
+        <section class="card section-card" aria-label="Recent verifications">
+          <div class="section-head" style="margin-bottom:0">
+            <div>
+              <div class="section-title">Recent verifications</div>
+              <div class="section-sub">This session, newest first</div>
+            </div>
+            <span class="tag" id="recentCount">0</span>
+          </div>
+          <div id="recentList"><div class="recent-empty">No verifications yet — run a scenario or scan a QR.</div></div>
+        </section>
+      </section>
+
+      <section id="lookupPanel" role="tabpanel" aria-label="Student lookup" hidden style="display:flex;flex-direction:column;gap:14px">
+        <div class="card section-card">
+          <div class="field">
+            <label for="lookupInput">Find a student</label>
+            <div class="input-wrap">
+              <span class="icon">search</span>
+              <input class="input" id="lookupInput" type="search" placeholder="Name, roll number or department code (e.g. AIT22CS042)" autocomplete="off" aria-describedby="lookupHint">
+            </div>
+            <div class="hint" id="lookupHint">Role-limited view: you see identity, dues and attendance only — never documents, APAAR or contact details.</div>
+          </div>
+          <div class="quick-searches" id="quickSearches">
+            <button type="button" class="qs-chip" data-q="AIT22">AIT22</button>
+            <button type="button" class="qs-chip" data-q="CSE">CSE</button>
+            <button type="button" class="qs-chip" data-q="ECE">ECE</button>
+            <button type="button" class="qs-chip" data-q="ME">ME</button>
+            <button type="button" class="qs-chip" data-q="Aarav">Aarav</button>
+          </div>
+        </div>
+        <div class="list-count" id="lookupCount" hidden></div>
+        <div class="stack" id="lookupResults" style="gap:8px"></div>
+      </section>
+    </main>
+    <div class="dock-wrap"><nav class="dock" id="dock" aria-label="Primary navigation"></nav></div>
+  </div>
+
+  <script src="assets/js/app.js"></script>
+  <script src="assets/js/scanner.js"></script>
+</body>
+</html>
