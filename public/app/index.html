@@ -88,7 +88,10 @@
             </div>
           </div>
           <div class="field">
-            <label for="password">Password</label>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px">
+              <label for="password" style="margin:0">Password</label>
+              <button type="button" class="link small" id="forgotLink" data-switch="forgot" style="font-weight:600;padding:0;background:none;border:0;cursor:pointer">Forgot password?</button>
+            </div>
             <div class="input-wrap">
               <span class="icon">key</span>
               <input class="input" id="password" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required style="padding-right:44px">
@@ -170,6 +173,79 @@
           </button>
           <p class="hint" style="text-align:center;margin-top:4px">Already registered? <button type="button" class="link small" data-switch="signin" style="font-weight:600">Sign in</button></p>
         </form>
+      </div>
+
+      <!-- ===================== FORGOT PASSWORD ===================== -->
+      <div id="forgotPanel" hidden>
+        <div class="login-card-head">
+          <div>
+            <h2>Forgot password?</h2>
+            <p>Enter your registered email or roll number to receive a 6-digit reset code.</p>
+          </div>
+          <span class="bubble amber sm"><span class="icon">lock_reset</span></span>
+        </div>
+        <form class="login-form" id="forgotForm" novalidate>
+          <div class="field">
+            <label for="fpIdentifier">Email or roll number</label>
+            <div class="input-wrap">
+              <span class="icon">alternate_email</span>
+              <input class="input" id="fpIdentifier" type="text" maxlength="120" autocomplete="username" placeholder="you@college.edu" required>
+            </div>
+          </div>
+          <div class="login-error" id="fpFeedback" hidden role="alert"></div>
+          <button type="submit" class="btn primary lg block" id="forgotBtn">
+            <span class="icon">send</span><span>Send reset code</span>
+          </button>
+          <p class="hint" style="text-align:center;margin-top:4px">Remembered it? <button type="button" class="link small" data-switch="signin" style="font-weight:600">Back to sign in</button></p>
+        </form>
+      </div>
+
+      <!-- ===================== RESET PASSWORD ===================== -->
+      <div id="resetPanel" hidden>
+        <div class="login-card-head">
+          <div>
+            <h2>Reset your password</h2>
+            <p id="resetSub">Enter the 6-digit reset code and choose a new password.</p>
+          </div>
+          <span class="bubble indigo sm"><span class="icon">password</span></span>
+        </div>
+        <div class="verify-box">
+          <div class="dev-code-banner" id="resetDevBanner" hidden>
+            <span>Local verification mode — use code:</span>
+            <b id="resetDevValue">000000</b>
+          </div>
+          <form class="login-form" id="resetForm" novalidate>
+            <div class="field">
+              <label for="resetCode">6-digit reset code</label>
+              <input class="input otp-input" id="resetCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" required>
+            </div>
+            <div class="field">
+              <label for="resetPassword">New password</label>
+              <div class="input-wrap">
+                <span class="icon">key</span>
+                <input class="input" id="resetPassword" type="password" autocomplete="new-password" placeholder="8+ chars, letters &amp; numbers" required style="padding-right:44px">
+                <button type="button" class="trail" id="resetPwToggle" aria-label="Show password"><span class="icon">visibility</span></button>
+              </div>
+              <div class="pw-meter" id="resetPwMeter" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+              <div class="hint" id="resetPwHint" style="margin-top:4px">Use at least 8 characters with letters and numbers.</div>
+            </div>
+            <div class="field">
+              <label for="resetConfirm">Confirm new password</label>
+              <div class="input-wrap">
+                <span class="icon">verified_user</span>
+                <input class="input" id="resetConfirm" type="password" autocomplete="new-password" placeholder="Re-enter your new password" required>
+              </div>
+            </div>
+            <div class="login-error" id="resetFeedback" hidden role="alert"></div>
+            <button type="submit" class="btn primary lg block" id="resetBtn">
+              <span class="icon">check_circle</span><span>Reset password &amp; sign in</span>
+            </button>
+          </form>
+          <div class="row" style="justify-content:space-between;gap:8px">
+            <button type="button" class="btn ghost sm" id="resetResendBtn"><span class="icon">refresh</span><span>Resend code</span></button>
+            <button type="button" class="btn ghost sm" data-switch="signin">Back to sign in</button>
+          </div>
+        </div>
       </div>
 
       <!-- ===================== VERIFY EMAIL ===================== -->

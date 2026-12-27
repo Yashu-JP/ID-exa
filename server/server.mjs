@@ -22,7 +22,7 @@ import {
   attendancePayload, computeSubject, overall, ledgerSummary, liveLedgerPayload, liveBalance,
   cohortBalance, totalCanteenDues, belowThresholdCount, listStudents, getApaarPlain, apaarPublic, maskApaar,
   documentsPayload, placeholderDocumentBuffer, round2, DAY, HOUR, MIN,
-  initPersistence, persistNow, ensureConfiguredAccounts, ensureCohortWorkspace,
+  initPersistence, persistNow, refreshPersistenceIfRemote, ensureConfiguredAccounts, ensureCohortWorkspace,
   hashVerificationCode, verifyVerificationCode, emptyTimetable,
 } from './lib/store.mjs';
 import { signToken, verifyToken, signBillToken, verifyBillToken } from './lib/credential.mjs';
@@ -780,6 +780,43 @@ function issueEmailCode(user) {
   return code;
 }
 
+async function sendPasswordResetEmail(toEmail, name, code) {
+  const apiKey = String(process.env.RESEND_API_KEY || '').trim();
+  const from = String(process.env.EMAIL_FROM || 'DIGITAL SMART ID <onboarding@resend.dev>').trim();
+  if (!apiKey) return { sent: false, mode: 'local' };
+  const resp = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      from,
+      to: [toEmail],
+      subject: `${code} is your DIGITAL SMART ID password reset code`,
+      html: `<div style="font-family:sans-serif;max-width:480px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px">
+        <h2 style="margin:0 0 8px;color:#0B1830">Reset your password</h2>
+        <p style="color:#475569;margin:0 0 18px">Hi ${name}, enter this 6-digit code in DIGITAL SMART ID to reset your password and sign in:</p>
+        <div style="font-size:32px;font-weight:700;letter-spacing:8px;color:#4f46e5;background:#eef2ff;padding:16px;text-align:center;border-radius:10px">${code}</div>
+        <p style="color:#64748b;font-size:12px;margin:16px 0 0">This code expires in 15 minutes. If you did not request a password reset, you can ignore this email.</p>
+      </div>`,
+    }),
+  });
+  if (!resp.ok) {
+    console.warn('[email] Resend returned status', resp.status);
+    return { sent: false, mode: 'local' };
+  }
+  return { sent: true, mode: 'email' };
+}
+
+function issuePasswordResetCode(user) {
+  const code = String(crypto.randomInt(100000, 1000000));
+  user.passwordReset = {
+    ...hashVerificationCode(code),
+    expiresAt: Date.now() + VERIFY_TTL,
+    sentAt: Date.now(),
+    attempts: 0,
+  };
+  return code;
+}
+
 route('POST', '/api/auth/signup', async ({ req, res }) => {
   const body = await jsonBody(req);
   const d = getDb();
@@ -934,6 +971,74 @@ route('POST', '/api/auth/resend-verification', async ({ req, res }) => {
     expiresInSeconds: Math.floor(VERIFY_TTL / 1000),
     message: delivery.mode === 'email' ? `A new code was sent to ${email}.` : 'A fresh verification code has been generated.',
   });
+});
+
+route('POST', '/api/auth/forgot-password', async ({ req, res }) => {
+  const body = await jsonBody(req);
+  const identifier = str(body.email || body.identifier, 120);
+  if (!identifier) throw new ApiError(400, 'INVALID_EMAIL', 'Enter your registered email address or roll number.');
+  const user = findUserByIdentifier(identifier);
+  if (!user) throw new ApiError(404, 'USER_NOT_FOUND', 'No account found for that email address or roll number.');
+  const email = (user.identifiers || []).find((x) => x.includes('@')) || identifier.toLowerCase();
+  const last = user.passwordReset?.sentAt || 0;
+  const waitMs = RESEND_COOLDOWN - (Date.now() - last);
+  if (waitMs > 0) {
+    throw new ApiError(429, 'COOLDOWN', `Please wait ${Math.ceil(waitMs / 1000)}s before requesting another reset code.`);
+  }
+  const code = issuePasswordResetCode(user);
+  audit('auth.password_reset_requested', `Password reset code issued for ${email}`, { actor: user.name, role: user.role, status: 'ok' });
+  saveDb();
+  let delivery = { sent: false, mode: 'local' };
+  try { delivery = await sendPasswordResetEmail(email, user.name, code); } catch (_) { /* fallback to local */ }
+  sendJson(res, 200, {
+    ok: true,
+    email,
+    deliveryMode: delivery.mode,
+    devCode: delivery.mode === 'local' ? code : undefined,
+    expiresInSeconds: Math.floor(VERIFY_TTL / 1000),
+    message: delivery.mode === 'email'
+      ? `We sent a 6-digit password reset code to ${email}.`
+      : 'Enter the 6-digit reset code below and choose a new password.',
+  });
+});
+
+route('POST', '/api/auth/reset-password', async ({ req, res }) => {
+  const body = await jsonBody(req);
+  const identifier = str(body.email || body.identifier, 120);
+  const code = str(body.code, 12).replace(/\D/g, '');
+  const newPassword = String(body.newPassword || body.password || '');
+  const confirmPassword = body.confirmPassword !== undefined ? String(body.confirmPassword) : newPassword;
+  if (!identifier) throw new ApiError(400, 'INVALID_EMAIL', 'Enter your registered email address or roll number.');
+  if (code.length !== 6) throw new ApiError(400, 'INVALID_CODE', 'Enter the 6-digit reset code.');
+  if (newPassword.length < 8) throw new ApiError(400, 'WEAK_PASSWORD', 'New password must be at least 8 characters long.');
+  if (!/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+    throw new ApiError(400, 'WEAK_PASSWORD', 'New password must include both letters and numbers.');
+  }
+  if (newPassword !== confirmPassword) throw new ApiError(400, 'PASSWORD_MISMATCH', 'Passwords do not match.');
+  const user = findUserByIdentifier(identifier);
+  if (!user) throw new ApiError(404, 'USER_NOT_FOUND', 'No account found for that email address or roll number.');
+  const pr = user.passwordReset;
+  if (!pr || !pr.hash) throw new ApiError(400, 'NO_CODE', 'No active password reset code. Request a new code.');
+  if (Date.now() > pr.expiresAt) throw new ApiError(410, 'CODE_EXPIRED', 'This reset code has expired. Click Resend code to get a new one.');
+  if (pr.attempts >= MAX_VERIFY_ATTEMPTS) {
+    throw new ApiError(429, 'TOO_MANY_ATTEMPTS', 'Too many incorrect attempts. Request a fresh reset code.');
+  }
+  if (!verifyVerificationCode(code, pr)) {
+    pr.attempts = (pr.attempts || 0) + 1;
+    saveDb();
+    const left = Math.max(0, MAX_VERIFY_ATTEMPTS - pr.attempts);
+    throw new ApiError(400, 'INVALID_CODE', left > 0 ? `Incorrect code. ${left} ${left === 1 ? 'attempt' : 'attempts'} left.` : 'Too many incorrect attempts. Request a fresh code.');
+  }
+  user.password = hashPassword(newPassword);
+  delete user.passwordReset;
+  if (user.emailVerified === false) {
+    user.emailVerified = true;
+    delete user.verification;
+  }
+  const sid = createSessionToken(user.id);
+  audit('auth.password_reset', `Password reset completed and signed in`, actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, user: userPublic(user), redirectUrl: ROLE_HOME[user.role] }, { 'Set-Cookie': sessionCookie(sid, SESSION_TTL / 1000) });
 });
 
 route('POST', '/api/auth/demo', async () => {
@@ -2881,6 +2986,11 @@ export async function handleRequest(req, res) {
   }
 
   if (pathname === '/favicon.ico') { res.writeHead(204); res.end(); return; }
+
+  // On serverless (Vercel), pull fresh state if another instance wrote to Supabase.
+  if (process.env.VERCEL) {
+    await refreshPersistenceIfRemote();
+  }
 
   // On serverless (Vercel), flush Supabase sync before ending the response so writes aren't lost on freeze.
   let pendingEnd = null;

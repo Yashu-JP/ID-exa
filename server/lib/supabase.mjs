@@ -43,6 +43,7 @@ const status = {
   mode: 'local',
   lastSyncAt: null,
   lastPulledAt: null,
+  lastRemoteUpdatedAt: null,
   syncing: false,
   lastError: null,
   syncCount: 0,
@@ -124,7 +125,25 @@ export async function pullState() {
   const data = rows[0].data;
   if (!data || typeof data !== 'object') return null;
   status.lastPulledAt = new Date().toISOString();
+  status.lastRemoteUpdatedAt = rows[0].updated_at || null;
   return data;
+}
+
+/** Check remote updated_at and pull the full state snapshot only if another instance wrote a newer version. */
+export async function pullStateIfNewer() {
+  if (!supabaseConfig.configured) return { changed: false, data: null };
+  const metaRows = await request(`/rest/v1/dsid_state?id=eq.${encodeURIComponent(STATE_ID)}&select=version,updated_at`, { timeoutMs: 6000 });
+  if (!Array.isArray(metaRows) || metaRows.length === 0) return { changed: false, data: null };
+  const remoteUpdatedAt = metaRows[0].updated_at || null;
+  if (remoteUpdatedAt && status.lastRemoteUpdatedAt && remoteUpdatedAt === status.lastRemoteUpdatedAt) {
+    return { changed: false, data: null };
+  }
+  const data = await pullState();
+  return { changed: !!data, data };
+}
+
+export function hasPendingSync() {
+  return Boolean(dirty || inflight || timer);
 }
 
 /** Push a full state snapshot through the transactional RPC. */
@@ -140,6 +159,14 @@ export async function pushState(state) {
   status.lastError = null;
   status.driver = 'supabase';
   status.mode = 'supabase';
+  if (result && result.updated_at) status.lastRemoteUpdatedAt = result.updated_at;
+  else {
+    // Refresh remote updated_at so this instance knows its own write is current
+    try {
+      const metaRows = await request(`/rest/v1/dsid_state?id=eq.${encodeURIComponent(STATE_ID)}&select=updated_at`, { timeoutMs: 5000 });
+      if (Array.isArray(metaRows) && metaRows[0]?.updated_at) status.lastRemoteUpdatedAt = metaRows[0].updated_at;
+    } catch (_) { /* ignore */ }
+  }
   if (state.meta) state.meta.lastSyncedAt = Date.now();
   if (onSyncedFn) { try { onSyncedFn(status.lastSyncAt, result); } catch (_) { /* ignore */ } }
   return result;

@@ -16,7 +16,7 @@ import './env.mjs';
 import { createKeyMaterial } from './credential.mjs';
 import { makeSimplePdf } from './pdf.mjs';
 import {
-  supabaseConfig, pullState, pushState, configureSync, scheduleSync, flushSync, markLocalMode, markSupabaseMode,
+  supabaseConfig, pullState, pullStateIfNewer, hasPendingSync, pushState, configureSync, scheduleSync, flushSync, markLocalMode, markSupabaseMode,
 } from './supabase.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -508,6 +508,28 @@ export async function initPersistence() {
 export async function persistNow() {
   saveDb();
   return flushSync();
+}
+
+/**
+ * Refresh the in-memory database snapshot if another serverless instance
+ * wrote a newer version to Supabase. Prevents stale reads and lost writes.
+ */
+export async function refreshPersistenceIfRemote() {
+  if (!supabaseConfig.configured) return false;
+  if (hasPendingSync()) return false;
+  try {
+    const { changed, data } = await pullStateIfNewer();
+    if (changed && data && data.meta && data.meta.version === DB_VERSION) {
+      const localSessions = db?.sessions || {};
+      db = data;
+      db.sessions = { ...(db.sessions || {}), ...localSessions };
+      markSupabaseMode();
+      return true;
+    }
+  } catch (e) {
+    console.warn('[supabase] refresh failed, keeping cached state:', e.message);
+  }
+  return false;
 }
 
 function buildStudentUserFromEnv() {

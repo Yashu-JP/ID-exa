@@ -9,6 +9,8 @@
   const signinPanel = $('signinPanel');
   const signupPanel = $('signupPanel');
   const verifyPanel = $('verifyPanel');
+  const forgotPanel = $('forgotPanel');
+  const resetPanel = $('resetPanel');
 
   // Sign-in controls
   const loginForm = $('loginForm');
@@ -42,8 +44,29 @@
   const devCodeBanner = $('devCodeBanner');
   const devCodeValue = $('devCodeValue');
 
+  // Forgot / Reset controls
+  const forgotForm = $('forgotForm');
+  const fpIdentifier = $('fpIdentifier');
+  const fpFeedback = $('fpFeedback');
+  const forgotBtn = $('forgotBtn');
+
+  const resetForm = $('resetForm');
+  const resetSub = $('resetSub');
+  const resetCode = $('resetCode');
+  const resetPassword = $('resetPassword');
+  const resetConfirm = $('resetConfirm');
+  const resetPwMeter = $('resetPwMeter');
+  const resetPwHint = $('resetPwHint');
+  const resetFeedback = $('resetFeedback');
+  const resetBtn = $('resetBtn');
+  const resetResendBtn = $('resetResendBtn');
+  const resetDevBanner = $('resetDevBanner');
+  const resetDevValue = $('resetDevValue');
+
   let pendingEmail = '';
   let resendTimer = null;
+  let pendingResetEmail = '';
+  let resetResendTimer = null;
 
   function paintTheme(theme) {
     if (!themeBtn) return;
@@ -63,16 +86,24 @@
     clearErr(authFeedback);
     clearErr(suFeedback);
     clearErr(verifyFeedback);
+    clearErr(fpFeedback);
+    clearErr(resetFeedback);
     signinPanel.hidden = mode !== 'signin';
     signupPanel.hidden = mode !== 'signup';
     verifyPanel.hidden = mode !== 'verify';
-    modeTabs.hidden = mode === 'verify';
+    forgotPanel.hidden = mode !== 'forgot';
+    resetPanel.hidden = mode !== 'reset';
+    modeTabs.hidden = mode === 'verify' || mode === 'forgot' || mode === 'reset';
     modeTabs.querySelectorAll('[data-mode]').forEach((b) => {
       b.setAttribute('aria-selected', String(b.dataset.mode === mode));
     });
     if (mode === 'signin') identifier.focus();
     else if (mode === 'signup') suName.focus();
     else if (mode === 'verify') verifyCode.focus();
+    else if (mode === 'forgot') {
+      if (!fpIdentifier.value && identifier.value.trim()) fpIdentifier.value = identifier.value.trim();
+      fpIdentifier.focus();
+    } else if (mode === 'reset') resetCode.focus();
   }
 
   modeTabs.addEventListener('click', (e) => {
@@ -96,6 +127,7 @@
   }
   wirePwToggle('pwToggle', password);
   wirePwToggle('suPwToggle', suPassword);
+  wirePwToggle('resetPwToggle', resetPassword);
 
   // Warn clearly if opened directly from disk instead of the Node server
   if (location.protocol === 'file:') {
@@ -280,6 +312,116 @@
       startResendCooldown(30);
     } catch (err) {
       showErr(verifyFeedback, err.message || 'Could not resend code.');
+    }
+  });
+
+  /* ---- Forgot & Reset Password ---- */
+  function startResetResendCooldown(seconds = 30) {
+    if (resetResendTimer) clearInterval(resetResendTimer);
+    let left = seconds;
+    resetResendBtn.disabled = true;
+    const label = resetResendBtn.querySelector('span:last-child');
+    label.textContent = `Resend (${left}s)`;
+    resetResendTimer = setInterval(() => {
+      left--;
+      if (left <= 0) {
+        clearInterval(resetResendTimer);
+        resetResendTimer = null;
+        resetResendBtn.disabled = false;
+        label.textContent = 'Resend code';
+      } else {
+        label.textContent = `Resend (${left}s)`;
+      }
+    }, 1000);
+  }
+
+  function openResetStep({ email, message, devCode }) {
+    pendingResetEmail = email;
+    resetSub.textContent = message || `Enter the 6-digit reset code sent to ${email} and choose a new password.`;
+    resetCode.value = '';
+    resetPassword.value = '';
+    resetConfirm.value = '';
+    resetPwMeter.className = 'pw-meter';
+    resetPwHint.textContent = 'Use at least 8 characters with letters and numbers.';
+    if (devCode) {
+      resetDevBanner.hidden = false;
+      resetDevValue.textContent = devCode;
+    } else {
+      resetDevBanner.hidden = true;
+      resetDevValue.textContent = '';
+    }
+    setMode('reset');
+    startResetResendCooldown(30);
+  }
+
+  resetPassword.addEventListener('input', () => {
+    const pw = resetPassword.value;
+    const score = pw ? Math.max(1, scorePassword(pw)) : 0;
+    resetPwMeter.className = score ? `pw-meter s${score}` : 'pw-meter';
+    const labels = ['Use at least 8 characters with letters and numbers.', 'Weak — add more characters and a number.', 'Fair — mix uppercase or symbols for stronger security.', 'Good password.', 'Strong password.'];
+    resetPwHint.textContent = labels[score];
+  });
+
+  resetCode.addEventListener('input', () => {
+    resetCode.value = resetCode.value.replace(/\D/g, '').slice(0, 6);
+  });
+
+  forgotForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    clearErr(fpFeedback);
+    const id = fpIdentifier.value.trim();
+    if (!id) { showErr(fpFeedback, 'Enter your registered email address or roll number.'); return; }
+    DS.setBusy(forgotBtn, true);
+    try {
+      const data = await DS.api('/api/auth/forgot-password', { method: 'POST', body: { email: id }, allow401: true });
+      DS.setBusy(forgotBtn, false);
+      DS.toast('Reset code generated! Enter it below.', 'success', 'lock_reset');
+      openResetStep({ email: data.email || id, message: data.message, devCode: data.devCode });
+    } catch (err) {
+      DS.setBusy(forgotBtn, false);
+      showErr(fpFeedback, err.message || 'Could not start password reset.');
+    }
+  });
+
+  resetForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    clearErr(resetFeedback);
+    const code = resetCode.value.replace(/\D/g, '');
+    const pw = resetPassword.value;
+    const confirm = resetConfirm.value;
+    if (code.length !== 6) { showErr(resetFeedback, 'Enter the 6-digit reset code.'); return; }
+    if (pw.length < 8 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) {
+      showErr(resetFeedback, 'New password must be at least 8 characters and include letters and numbers.'); return;
+    }
+    if (pw !== confirm) { showErr(resetFeedback, 'Passwords do not match.'); return; }
+    DS.setBusy(resetBtn, true);
+    try {
+      const data = await DS.api('/api/auth/reset-password', {
+        method: 'POST',
+        body: { email: pendingResetEmail, code, newPassword: pw, confirmPassword: confirm },
+        allow401: true,
+      });
+      DS.toast('Password updated! Signing you in…', 'success', 'verified_user');
+      setTimeout(() => location.replace(data.redirectUrl || data.user.home || '/app/dashboard.html'), 250);
+    } catch (err) {
+      DS.setBusy(resetBtn, false);
+      showErr(resetFeedback, err.message || 'Could not reset password.');
+    }
+  });
+
+  resetResendBtn.addEventListener('click', async () => {
+    if (!pendingResetEmail || resetResendBtn.disabled) return;
+    clearErr(resetFeedback);
+    try {
+      const data = await DS.api('/api/auth/forgot-password', { method: 'POST', body: { email: pendingResetEmail }, allow401: true });
+      if (data.devCode) {
+        resetDevBanner.hidden = false;
+        resetDevValue.textContent = data.devCode;
+      }
+      DS.toast(data.message, 'info', 'mail');
+      startResetResendCooldown(30);
+    } catch (err) {
+      showErr(resetFeedback, err.message || 'Could not resend reset code.');
     }
   });
 })();
