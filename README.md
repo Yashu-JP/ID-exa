@@ -42,7 +42,7 @@ If Supabase is unreachable at start-up the server automatically falls back to th
 
 | Role | Name | Sign in with | Password | Lands on |
 | --- | --- | --- | --- | --- |
-| **Student** | Aarav Sharma · AIT22CS042 | `aarav.sharma@aurora.edu.in` or `AIT22CS042` | `student123` | `/app/dashboard.html` |
+| **Student** | Aarav Sharma · AIT22CS042 | `dhanush.be01@gmail.com` or `AIT22CS042` | `dhanush@123456` | `/app/dashboard.html` |
 | **Faculty / Verifier** | Dr. R. Iyer | `r.iyer@aurora.edu.in` or `faculty` | `faculty123` | `/app/scanner.html` |
 | **Canteen Staff** | Mr. S. Pawar | `canteen@aurora.edu.in` or `canteen` | `canteen123` | `/app/canteen.html` |
 | **Administrator** | Dr. Meera Nair | `admin@aurora.edu.in` or `admin` | `admin123` | `/app/admin.html` |

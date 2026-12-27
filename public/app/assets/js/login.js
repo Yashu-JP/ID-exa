@@ -37,8 +37,8 @@
 
   // Fill the student demo credentials
   $('fillDemoBtn').addEventListener('click', () => {
-    identifier.value = 'aarav.sharma@aurora.edu.in';
-    password.value = 'student123';
+    identifier.value = 'dhanush.be01@gmail.com';
+    password.value = 'dhanush@123456';
     clearError();
     identifier.focus();
     DS.toast('Student demo credentials filled in', 'info', 'bolt');

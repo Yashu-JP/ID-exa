@@ -36,7 +36,7 @@ console.log('\n[student auth & profile]');
 const stu = new Client();
 r = await stu.req('POST', '/api/auth/login', { identifier: 'AIT22CS042', password: 'wrong' });
 ok(r.status === 401 && r.data.error === 'INVALID_CREDENTIALS', 'wrong password rejected', r.status);
-r = await stu.req('POST', '/api/auth/login', { identifier: 'aarav.sharma@aurora.edu.in', password: 'student123' });
+r = await stu.req('POST', '/api/auth/login', { identifier: 'dhanush.be01@gmail.com', password: 'dhanush@123456' });
 ok(r.status === 200 && r.data.user.role === 'student' && r.data.redirectUrl === '/app/dashboard.html', 'student login', r.data);
 r = await stu.req('GET', '/api/students/me');
 ok(r.status === 200 && r.data.profile.roll_number === 'AIT22CS042', 'me profile');

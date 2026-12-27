@@ -364,8 +364,8 @@ function buildSeed() {
     users: [
       {
         id: 'u_student', role: 'student', name: 'Aarav Sharma', title: 'Student · CSE, Third Year',
-        identifiers: ['aarav.sharma@aurora.edu.in', 'ait22cs042'],
-        password: hashPassword('student123'), core: true,
+        identifiers: ['dhanush.be01@gmail.com', 'ait22cs042'],
+        password: hashPassword('dhanush@123456'), core: true,
       },
       {
         id: 'u_faculty', role: 'faculty', name: 'Dr. R. Iyer', title: 'Associate Professor · CSE',
@@ -408,7 +408,7 @@ function buildSeed() {
       department_name: 'Computer Science & Engineering',
       degree: 'B.Tech',
       institution: 'Aurora Institute of Technology',
-      email: 'aarav.sharma@aurora.edu.in',
+      email: 'dhanush.be01@gmail.com',
       phone: '+91 98765 43210',
       photo: null,
       blood_group: 'O+',
