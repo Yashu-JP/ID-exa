@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="daylight">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#3B0A1C">
+  <title>Canteen Counter · DIGITAL SMART ID</title>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('dsid-theme')||'daylight'}catch(e){}</script>
+  <link rel="stylesheet" href="assets/css/theme.css">
+  <link rel="stylesheet" href="assets/css/ui.css">
+  <link rel="stylesheet" href="assets/css/pages.css">
+  <link rel="stylesheet" href="assets/css/staff.css">
+</head>
+<body>
+  <div class="app tint-rose">
+    <header class="topbar" id="topbar"></header>
+    <main class="main">
+      <div class="page-head enter">
+        <div>
+          <div class="page-eyebrow"><span class="icon">storefront</span>Canteen · Staff</div>
+          <h1 class="page-title">Counter</h1>
+          <p class="page-sub" id="posSub">Pick a student, bill the order and collect payment — purchases land on the cafe ledger instantly.</p>
+        </div>
+      </div>
+
+      <div class="seg fill scan-tabs" id="posTabs" role="tablist" aria-label="Canteen mode">
+        <button type="button" role="tab" data-tab="counter" aria-selected="true" aria-controls="counterPanel"><span class="icon">point_of_sale</span>New sale</button>
+        <button type="button" role="tab" data-tab="dues" aria-selected="false" aria-controls="duesPanel"><span class="icon">account_balance_wallet</span>Dues board</button>
+      </div>
+
+      <section id="counterPanel" role="tabpanel" aria-label="Point of sale" style="display:flex;flex-direction:column;gap:14px">
+        <!-- Step 1: student -->
+        <div class="card section-card enter-2" id="pickCard">
+          <div class="pos-step"><i>1</i>Choose student</div>
+          <div class="field" style="margin:0">
+            <div class="input-wrap">
+              <span class="icon">search</span>
+              <input class="input" id="studentSearch" type="search" placeholder="Name, roll number or department…" autocomplete="off" aria-label="Search students" aria-describedby="pickHint">
+            </div>
+            <div class="hint" id="pickHint">Canteen view shows identity and cafe balance only — attendance and documents stay hidden.</div>
+          </div>
+          <div class="quick-searches" id="pickChips">
+            <button type="button" class="qs-chip" data-q="AIT22CS042">Aarav · AIT22CS042</button>
+            <button type="button" class="qs-chip" data-q="AIT22">AIT22</button>
+            <button type="button" class="qs-chip" data-q="CSE">CSE</button>
+            <button type="button" class="qs-chip" data-q="ECE">ECE</button>
+          </div>
+          <div class="pick-list" id="pickList"></div>
+        </div>
+
+        <!-- Step 2: order -->
+        <div id="orderWrap" style="display:flex;flex-direction:column;gap:14px" hidden>
+          <div class="card section-card" id="orderCard">
+            <div class="section-head" style="margin-bottom:0">
+              <div class="pos-step" style="margin:0"><i>2</i>Build the order</div>
+              <button type="button" class="btn xs soft" id="changeStudent"><span class="icon">swap_horiz</span>Change</button>
+            </div>
+            <div class="picked-student" id="pickedStudent"></div>
+            <div class="menu-grid" id="menuGrid"></div>
+            <div id="cartWrap" hidden>
+              <div class="hr-text">Bill</div>
+              <div class="cart-list" id="cartList"></div>
+              <div style="height:8px"></div>
+              <div class="cart-total"><span>Total</span><b id="cartTotal">₹0.00</b></div>
+            </div>
+            <div class="form-actions">
+              <button type="button" class="btn primary grow" id="purchaseBtn" disabled><span class="icon">add_shopping_cart</span>Record purchase</button>
+              <button type="button" class="btn soft" id="clearCartBtn" disabled aria-label="Clear bill"><span class="icon">delete_sweep</span>Clear</button>
+            </div>
+          </div>
+
+          <div id="lastSaleHost"></div>
+
+          <div class="card section-card">
+            <div class="section-head" style="margin-bottom:0">
+              <div><div class="section-title">Sales this session</div><div class="section-sub">Purchases recorded from this counter since you signed in</div></div>
+              <span class="bubble rose sm"><span class="icon">receipt_long</span></span>
+            </div>
+            <div id="salesList"><div class="recent-empty">No sales yet — pick a student and ring up the first order.</div></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="duesPanel" role="tabpanel" aria-label="Dues board" hidden style="display:flex;flex-direction:column;gap:14px">
+        <div id="duesHero">
+          <div class="card ink dues-hero"><div class="skeleton" style="height:120px;background:rgba(255,255,255,.12)"></div></div>
+        </div>
+        <div class="list-count" id="duesCount" hidden></div>
+        <div class="card" id="duesCard" style="padding:6px 15px 10px">
+          <div class="stack" id="duesList" style="gap:0">
+            <div class="skeleton" style="height:56px;margin:8px 0"></div>
+            <div class="skeleton" style="height:56px;margin:8px 0"></div>
+            <div class="skeleton" style="height:56px;margin:8px 0"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <div class="dock-wrap"><nav class="dock" id="dock" aria-label="Primary navigation"></nav></div>
+  </div>
+
+  <script src="assets/js/app.js"></script>
+  <script src="assets/js/canteen.js"></script>
+</body>
+</html>

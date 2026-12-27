@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="daylight">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#060D19">
+  <meta name="description" content="DIGITAL SMART ID — a simulated campus credential platform: signed QR Digital ID, attendance bunk planner, encrypted document vault, cafe ledger, verifier console, canteen POS and an audited admin console.">
+  <title>DIGITAL SMART ID · Campus credential platform</title>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('dsid-theme')||'daylight'}catch(e){}</script>
+  <link rel="stylesheet" href="/app/assets/css/theme.css">
+  <link rel="stylesheet" href="/app/assets/css/ui.css">
+  <link rel="stylesheet" href="/app/assets/css/external.css">
+</head>
+<body class="showcase">
+  <!-- ============================== NAV ============================== -->
+  <nav class="sc-nav" aria-label="Primary">
+    <div class="sc-wrap">
+      <a class="sc-brand" href="/">
+        <span class="brand-mark"><span class="icon">badge</span></span>
+        <span><b>DIGITAL SMART ID</b><span id="scInst">Aurora Institute of Technology</span></span>
+      </a>
+      <div class="sc-links">
+        <a href="#roles">Roles</a>
+        <a href="#colour">Colour system</a>
+        <a href="#modules">Modules</a>
+        <a href="#security">Security</a>
+        <a href="#access">Access matrix</a>
+      </div>
+      <div class="sc-nav-actions">
+        <span class="sc-health" id="scHealth" title="Backend persistence status"><i class="dot-live"></i><span>Checking backend…</span></span>
+        <a class="sc-btn sm" href="/app/verify.html"><span class="icon">verified_user</span>Verifier</a>
+        <a class="sc-btn primary sm" href="/app/login.html"><span class="icon">login</span>Open app</a>
+      </div>
+    </div>
+  </nav>
+
+  <!-- ============================== HERO ============================== -->
+  <header class="sc-wrap">
+    <div class="sc-hero">
+      <div>
+        <div class="sc-eyebrow"><i class="dot-live"></i> Campus credential platform · end-to-end simulation</div>
+        <h1 class="sc-h1">One smart ID.<br><span class="grad">Every campus moment.</span></h1>
+        <p class="sc-lead">A full working simulation of a digital student identity platform: <b>Ed25519-signed QR credentials</b> that carry no personal data, an attendance bunk planner, an encrypted document vault with a simulated DigiLocker flow, a canteen ledger with full or partial payments, a faculty verifier, a canteen POS and an audited admin console — <b>persisted to Supabase</b> and graded in the “Aurora Ledger” colour system.</p>
+        <div class="sc-cta">
+          <a class="sc-btn primary" href="/app/login.html"><span class="icon">rocket_launch</span>Launch the app</a>
+          <a class="sc-btn warm" href="#roles"><span class="icon">groups</span>Explore the four roles</a>
+          <a class="sc-btn" href="/app/verify.html"><span class="icon">verified_user</span>Open public verifier</a>
+        </div>
+        <div class="sc-stats">
+          <div class="sc-stat"><b>8</b><span>mobile screens</span></div>
+          <div class="sc-stat"><b>4</b><span>role-based consoles</span></div>
+          <div class="sc-stat"><b>Ed25519</b><span>signed, short-lived QR</span></div>
+          <div class="sc-stat"><b>Supabase</b><span>snapshot + mirror tables</span></div>
+        </div>
+      </div>
+
+      <div class="sc-phone-area">
+        <div class="sc-phone">
+          <div class="sc-phone-screen">
+            <iframe id="scFrame" src="/app/login.html" title="Live preview of the DIGITAL SMART ID app" loading="eager"></iframe>
+          </div>
+        </div>
+        <div class="sc-screens" id="scScreens" role="tablist" aria-label="Preview screens">
+          <button type="button" class="sc-screen-btn on" data-screen="login" data-src="/app/login.html" data-role="">Login</button>
+          <button type="button" class="sc-screen-btn" data-screen="dashboard" data-src="/app/dashboard.html" data-role="student">Home</button>
+          <button type="button" class="sc-screen-btn" data-screen="digital-id" data-src="/app/digital-id.html" data-role="student">Digital ID</button>
+          <button type="button" class="sc-screen-btn" data-screen="attendance" data-src="/app/attendance.html" data-role="student">Bunk manager</button>
+          <button type="button" class="sc-screen-btn" data-screen="documents" data-src="/app/documents.html" data-role="student">Vault</button>
+          <button type="button" class="sc-screen-btn" data-screen="ledger" data-src="/app/ledger.html" data-role="student">Ledger</button>
+          <button type="button" class="sc-screen-btn" data-screen="scanner" data-src="/app/scanner.html" data-role="faculty">Scanner</button>
+          <button type="button" class="sc-screen-btn" data-screen="canteen" data-src="/app/canteen.html" data-role="canteen">Counter</button>
+          <button type="button" class="sc-screen-btn" data-screen="admin" data-src="/app/admin.html" data-role="admin">Admin</button>
+          <button type="button" class="sc-screen-btn" data-screen="verify" data-src="/app/verify.html" data-role="">Verifier</button>
+        </div>
+        <p class="sc-preview-note" id="scPreviewNote">This is the real app running in an iframe, not a screenshot. Screens that need a session ask you to sign in — or tap a role card below for a one-tap demo session.</p>
+      </div>
+    </div>
+  </header>
+
+  <!-- ============================== ROLES ============================== -->
+  <section class="sc-section sc-wrap sc-reveal" id="roles">
+    <div class="sc-sec-head">
+      <div class="sc-sec-eyebrow"><span class="icon">groups</span>Role-based access</div>
+      <h2>Four roles. Four consoles. One shared source of truth.</h2>
+      <p>Every role signs in with its own credentials and lands on a home built for its job. Permissions are enforced on the server for every request — the lookups you see here are already role-limited.</p>
+    </div>
+    <div class="sc-roles">
+      <article class="sc-role student">
+        <span class="bubble"><span class="icon">school</span></span>
+        <h3>Student</h3>
+        <p>Owns their identity, attendance, documents and cafe ledger — and decides what is shared.</p>
+        <ul>
+          <li><span class="icon">check_circle</span>Signed QR Digital ID with live TTL</li>
+          <li><span class="icon">check_circle</span>Safe-bunk planner &amp; timetable marking</li>
+          <li><span class="icon">check_circle</span>Vault, APAAR &amp; partial payments</li>
+        </ul>
+        <code class="sc-cred"><b>aarav.sharma@aurora.edu.in</b><br>roll AIT22CS042 · student123</code>
+        <button type="button" class="sc-btn block primary" data-demo="student"><span class="icon">login</span>Enter as Student</button>
+      </article>
+
+      <article class="sc-role faculty">
+        <span class="bubble"><span class="icon">qr_code_scanner</span></span>
+        <h3>Faculty · Verifier</h3>
+        <p>Checks a student's live credential in seconds and gets a clear pass or rejection reason.</p>
+        <ul>
+          <li><span class="icon">check_circle</span>Camera QR scan + manual token verify</li>
+          <li><span class="icon">check_circle</span>Valid · expired · tampered · unknown demos</li>
+          <li><span class="icon">check_circle</span>Role-limited student lookup</li>
+        </ul>
+        <code class="sc-cred"><b>r.iyer@aurora.edu.in</b><br>faculty123</code>
+        <button type="button" class="sc-btn block" data-demo="faculty"><span class="icon">login</span>Enter as Faculty</button>
+      </article>
+
+      <article class="sc-role canteen">
+        <span class="bubble"><span class="icon">storefront</span></span>
+        <h3>Canteen Staff</h3>
+        <p>Bills orders, records simulated payments at the counter and works the dues board.</p>
+        <ul>
+          <li><span class="icon">check_circle</span>Pick student → menu → bill → collect</li>
+          <li><span class="icon">check_circle</span>Partial or full payment with PDF receipt</li>
+          <li><span class="icon">check_circle</span>No attendance, documents or APAAR</li>
+        </ul>
+        <code class="sc-cred"><b>canteen@aurora.edu.in</b><br>canteen123</code>
+        <button type="button" class="sc-btn block" data-demo="canteen"><span class="icon">login</span>Enter as Canteen Staff</button>
+      </article>
+
+      <article class="sc-role admin">
+        <span class="bubble"><span class="icon">admin_panel_settings</span></span>
+        <h3>Administrator</h3>
+        <p>Runs the registry, academics, menu, accounts and settings — with a tamper-evident audit trail.</p>
+        <ul>
+          <li><span class="icon">check_circle</span>Students, subjects, menu &amp; users CRUD</li>
+          <li><span class="icon">check_circle</span>Threshold, QR TTL, notices &amp; reminders</li>
+          <li><span class="icon">check_circle</span>Hash-chained audit log + CSV export</li>
+        </ul>
+        <code class="sc-cred"><b>admin@aurora.edu.in</b><br>admin123</code>
+        <button type="button" class="sc-btn block" data-demo="admin"><span class="icon">login</span>Enter as Administrator</button>
+      </article>
+    </div>
+  </section>
+
+  <!-- ============================== COLOUR ============================== -->
+  <section class="sc-section sc-wrap sc-reveal" id="colour">
+    <div class="sc-sec-head">
+      <div class="sc-sec-eyebrow"><span class="icon">palette</span>The “Aurora Ledger” colour system</div>
+      <h2>Deeply graded, never flat.</h2>
+      <p>Every screen sits on an aurora wallpaper with a film-grain overlay, framed by dark ink top bars and heroes, warm paper cards and a glass dock. Each module owns a hue so students always know where they are — then Daylight and Midnight grades shift the whole light while keeping the identity.</p>
+    </div>
+    <div class="sc-palette">
+      <div class="sc-swatch"><div class="chip" style="background:linear-gradient(140deg,#818CF8,#4F46E5 55%,#312E81)"><span>#4F46E5</span><span>Indigo</span></div><div class="info"><b>Identity</b><span>Digital ID, admin, primary actions</span></div></div>
+      <div class="sc-swatch"><div class="chip" style="background:linear-gradient(140deg,#2DD4BF,#0D9488 55%,#115E59)"><span>#0D9488</span><span>Teal</span></div><div class="info"><b>Attendance</b><span>Bunk manager, safe classes, sync</span></div></div>
+      <div class="sc-swatch"><div class="chip" style="background:linear-gradient(140deg,#FCD34D,#D97706 55%,#78350F)"><span>#D97706</span><span>Amber</span></div><div class="info"><b>Vault</b><span>Documents, APAAR, caution states</span></div></div>
+      <div class="sc-swatch"><div class="chip" style="background:linear-gradient(140deg,#FB7185,#E11D48 55%,#881337)"><span>#E11D48</span><span>Rose</span></div><div class="info"><b>Ledger</b><span>Cafe balance, dues, payments</span></div></div>
+      <div class="sc-swatch"><div class="chip" style="background:linear-gradient(140deg,#6EE7B7,#10B981 55%,#065F46)"><span>#10B981</span><span>Mint</span></div><div class="info"><b>Verified</b><span>Valid signatures, settled dues</span></div></div>
+      <div class="sc-swatch"><div class="chip" style="background:linear-gradient(140deg,#FDA4AF,#E4573D 55%,#7F1D1D)"><span>#E4573D</span><span>Coral</span></div><div class="info"><b>Danger</b><span>Tampered tokens, denials, alerts</span></div></div>
+      <div class="sc-swatch"><div class="chip" style="background:linear-gradient(140deg,#1E3A5F,#0C1B30 55%,#060D19)"><span>#0C1B30</span><span>Navy ink</span></div><div class="info"><b>Ink</b><span>Top bars, heroes, certificate heads</span></div></div>
+      <div class="sc-swatch"><div class="chip" style="background:linear-gradient(140deg,#7DD3FC,#0EA5E9 55%,#075985)"><span>#0EA5E9</span><span>Sky</span></div><div class="info"><b>Signals</b><span>Scanner reticle, links, highlights</span></div></div>
+    </div>
+    <div class="sc-layers">
+      <div class="sc-layer"><i>01</i><b>Aurora wallpaper</b><span>Four blurred colour fields on a deep navy base, fixed while content scrolls.</span></div>
+      <div class="sc-layer"><i>02</i><b>Ink heroes</b><span>Gradient headers with radial glows carry identity, balance and certificates.</span></div>
+      <div class="sc-layer"><i>03</i><b>Paper cards</b><span>Warm layered surfaces with soft borders keep dense data calm and legible.</span></div>
+      <div class="sc-layer"><i>04</i><b>Glass dock</b><span>A frosted, floating navigation bar that adapts to each role's modules.</span></div>
+    </div>
+    <div class="sc-preview-bar">
+      <span>Live theme preview</span>
+      <div class="sc-tiny-toggle" id="scThemeToggle" role="group" aria-label="Preview theme">
+        <button type="button" data-theme="daylight" class="on"><span class="icon">light_mode</span>Daylight</button>
+        <button type="button" data-theme="midnight"><span class="icon">dark_mode</span>Midnight</button>
+      </div>
+      <span class="sc-preview-note" style="text-align:left;max-width:none">Applies to the phone preview and every app page in this browser.</span>
+    </div>
+  </section>
+
+  <!-- ============================== MODULES ============================== -->
+  <section class="sc-section sc-wrap sc-reveal" id="modules">
+    <div class="sc-sec-head">
+      <div class="sc-sec-eyebrow"><span class="icon">widgets</span>Eight working modules</div>
+      <h2>Every flow in the platform actually runs.</h2>
+      <p>No dead buttons: each screen is backed by real API routes, real cryptography and state that survives restarts through the local cache and Supabase persistence layer.</p>
+    </div>
+    <div class="sc-modules">
+      <article class="sc-module indigo">
+        <div class="m-top"><span class="m-ic"><span class="icon">qr_code_2</span></span><span class="m-num">01</span></div>
+        <h3>Digital ID &amp; signed QR</h3>
+        <p>A JWS-style header.payload.signature token signed with Ed25519, registered by jti and refreshed before a live countdown expires. The QR encodes only a verification URL.</p>
+        <div class="m-chips"><span>POST /api/qr-token</span><span>Ed25519</span><span>120 s TTL</span><span>zero PII</span></div>
+      </article>
+      <article class="sc-module teal">
+        <div class="m-top"><span class="m-ic"><span class="icon">calculate</span></span><span class="m-num">02</span></div>
+        <h3>Attendance &amp; Bunk Manager</h3>
+        <p>Per-subject counters re-grade instantly against the configurable threshold, showing how many classes are safe to skip or must be attended to recover. Timetable slots are markable.</p>
+        <div class="m-chips"><span>PATCH /api/attendance/subjects/:id</span><span>safe-bunk math</span><span>timetable</span></div>
+      </article>
+      <article class="sc-module amber">
+        <div class="m-top"><span class="m-ic"><span class="icon">folder_managed</span></span><span class="m-num">03</span></div>
+        <h3>Document Vault</h3>
+        <p>Readiness checklist, validated uploads (PDF/PNG/JPG), HMAC-signed download links that expire in 120 seconds, and a simulated DigiLocker consent that links the APAAR ID — stored AES-256-GCM encrypted.</p>
+        <div class="m-chips"><span>POST /api/documents</span><span>signed URLs</span><span>DigiLocker (simulated)</span></div>
+      </article>
+      <article class="sc-module rose">
+        <div class="m-top"><span class="m-ic"><span class="icon">receipt_long</span></span><span class="m-num">04</span></div>
+        <h3>Cafe Ledger &amp; payments</h3>
+        <p>Purchases and payments in one timeline. Pay in full or in part with simulated UPI, cash, wallet or card, then download a PDF receipt or the monthly statement.</p>
+        <div class="m-chips"><span>POST /api/payment</span><span>receipt PDF</span><span>statement PDF</span></div>
+      </article>
+      <article class="sc-module cyan">
+        <div class="m-top"><span class="m-ic"><span class="icon">qr_code_scanner</span></span><span class="m-num">05</span></div>
+        <h3>Faculty verifier console</h3>
+        <p>Camera scanning through BarcodeDetector with a graceful manual-paste fallback, four one-tap demo scenarios, a certificate summary and an audited student lookup tab.</p>
+        <div class="m-chips"><span>POST /api/verify-qr</span><span>tamper demo</span><span>role-limited lookup</span></div>
+      </article>
+      <article class="sc-module mint">
+        <div class="m-top"><span class="m-ic"><span class="icon">storefront</span></span><span class="m-num">06</span></div>
+        <h3>Canteen POS</h3>
+        <p>Look up a student, build a bill from the live menu, record the purchase onto their ledger and collect a full or partial payment. The dues board ranks outstanding balances.</p>
+        <div class="m-chips"><span>POST /api/purchase</span><span>GET /api/canteen/dues</span><span>no PII beyond billing</span></div>
+      </article>
+      <article class="sc-module violet">
+        <div class="m-top"><span class="m-ic"><span class="icon">admin_panel_settings</span></span><span class="m-num">07</span></div>
+        <h3>Admin console</h3>
+        <p>Dashboard, students, subjects, canteen items, staff accounts, reminders, notices, settings and a filterable audit log with CSV export and demo reset.</p>
+        <div class="m-chips"><span>/api/admin/*</span><span>RBAC</span><span>CSV export</span></div>
+      </article>
+      <article class="sc-module coral">
+        <div class="m-top"><span class="m-ic"><span class="icon">shield</span></span><span class="m-num">08</span></div>
+        <h3>Audit trail &amp; persistence</h3>
+        <p>Logins, scans, uploads, payments and admin changes are SHA-256 hash-chained so any edit is detectable. State is snapshotted to Supabase with RLS-protected mirror tables.</p>
+        <div class="m-chips"><span>hash chain</span><span>dsid_sync_state</span><span>RLS</span></div>
+      </article>
+    </div>
+  </section>
+
+  <!-- ============================== SECURITY ============================== -->
+  <section class="sc-section sc-wrap sc-reveal" id="security">
+    <div class="sc-sec-head">
+      <div class="sc-sec-eyebrow"><span class="icon">shield_lock</span>Security guardrails</div>
+      <h2>Trust is engineered, not claimed.</h2>
+      <p>These are the controls actually implemented in this codebase — not aspirations. In production the same service runs behind HTTPS with a reverse proxy and managed secrets.</p>
+    </div>
+    <div class="sc-security">
+      <div class="sc-sec"><span class="bubble"><span class="icon">key</span></span><div><h3>Signed, short-lived QR tokens</h3><p>Tokens are signed with real Ed25519 keys (key id + JWKS endpoint). The server checks signature, algorithm, key id, expiry and a <code>jti</code> registry entry before anything is trusted.</p></div></div>
+      <div class="sc-sec"><span class="bubble"><span class="icon">visibility_off</span></span><div><h3>Privacy-minimal payload</h3><p>The QR carries only a signed key id, a random token id and timestamps — no name, roll number, APAAR, photo or contact details. Identity is resolved after verification and redacted for the viewer.</p></div></div>
+      <div class="sc-sec"><span class="bubble"><span class="icon">fingerprint</span></span><div><h3>APAAR encrypted at rest, masked in UI</h3><p>The APAAR / ABC ID is encrypted with AES-256-GCM at rest, decrypted only for the student's own vault, and shown masked in certificates, lookups and logs.</p></div></div>
+      <div class="sc-sec"><span class="bubble"><span class="icon">link</span></span><div><h3>Signed, expiring document URLs</h3><p>Stored files are never served statically. Each download needs an HMAC-signed URL bound to the document, owner and a 120-second expiry; expired links return <code>410</code>, tampered links <code>403</code>.</p></div></div>
+      <div class="sc-sec"><span class="bubble"><span class="icon">admin_panel_settings</span></span><div><h3>Server-side RBAC &amp; least exposure</h3><p>Students, faculty, canteen staff and administrators each get only the fields and routes their role needs. Canteen lookups drop attendance; verifier certificates drop documents, dues and contacts.</p></div></div>
+      <div class="sc-sec"><span class="bubble"><span class="icon">receipt_long</span></span><div><h3>Tamper-evident audit trail</h3><p>Every login, scan, upload, payment and admin change is appended to a SHA-256 hash chain (<code>prev → hash</code>) that the admin console verifies and can export as CSV.</p></div></div>
+    </div>
+    <div class="sc-flow" aria-label="Verification flow">
+      <span class="sc-flow-node"><span class="icon">smartphone</span>Student app</span>
+      <span class="sc-flow-arrow"><span class="icon">arrow_forward</span></span>
+      <span class="sc-flow-node"><span class="icon">badge</span>POST /api/qr-token</span>
+      <span class="sc-flow-arrow"><span class="icon">arrow_forward</span></span>
+      <span class="sc-flow-node"><span class="icon">key</span>Ed25519 sign + jti registry</span>
+      <span class="sc-flow-arrow"><span class="icon">arrow_forward</span></span>
+      <span class="sc-flow-node"><span class="icon">qr_code_2</span>QR: verification URL only</span>
+      <span class="sc-flow-arrow"><span class="icon">arrow_forward</span></span>
+      <span class="sc-flow-node"><span class="icon">qr_code_scanner</span>Verifier scans</span>
+      <span class="sc-flow-arrow"><span class="icon">arrow_forward</span></span>
+      <span class="sc-flow-node"><span class="icon">verified_user</span>POST /api/verify-qr</span>
+      <span class="sc-flow-arrow"><span class="icon">arrow_forward</span></span>
+      <span class="sc-flow-node"><span class="icon">workspace_premium</span>Certificate or rejection</span>
+      <span class="sc-flow-arrow"><span class="icon">arrow_forward</span></span>
+      <span class="sc-flow-node"><span class="icon">receipt_long</span>Audit chain + Supabase</span>
+    </div>
+  </section>
+
+  <!-- ============================== ACCESS MATRIX ============================== -->
+  <section class="sc-section sc-wrap sc-reveal" id="access">
+    <div class="sc-sec-head">
+      <div class="sc-sec-eyebrow"><span class="icon">table_chart</span>Access matrix</div>
+      <h2>Who can do what.</h2>
+      <p>Enforced in <code>/api/*</code> route handlers with <code>requireUser(role)</code> checks — the matrix below mirrors the server rules, not just the UI.</p>
+    </div>
+    <div class="sc-matrix-wrap">
+      <table class="sc-matrix">
+        <thead>
+          <tr><th>Capability</th><th>Student</th><th>Faculty</th><th>Canteen</th><th>Admin</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>own Digital ID &amp; signed QR</td><td class="yes">✓ own</td><td class="part">demo token only</td><td class="no">—</td><td class="part">demo token only</td></tr>
+          <tr><td>verify QR / view certificate</td><td class="part">public page</td><td class="yes">✓</td><td class="part">public page</td><td class="yes">✓</td></tr>
+          <tr><td>student lookup (role-limited)</td><td class="no">—</td><td class="yes">✓ + attendance</td><td class="yes">✓ billing only</td><td class="yes">✓</td></tr>
+          <tr><td>attendance counters &amp; timetable</td><td class="yes">✓ own</td><td class="no">—</td><td class="no">—</td><td class="yes">✓ subjects</td></tr>
+          <tr><td>document vault &amp; APAAR</td><td class="yes">✓ own</td><td class="no">checklist only</td><td class="no">—</td><td class="no">—</td></tr>
+          <tr><td>pay dues / download receipts</td><td class="yes">✓ own</td><td class="no">—</td><td class="yes">✓ collect</td><td class="part">via canteen</td></tr>
+          <tr><td>record purchases (&amp; cafe ledger)</td><td class="no">—</td><td class="no">—</td><td class="yes">✓</td><td class="yes">✓</td></tr>
+          <tr><td>registry, menu, users, settings</td><td class="no">—</td><td class="no">—</td><td class="no">—</td><td class="yes">✓</td></tr>
+          <tr><td>audit log, chain &amp; CSV export</td><td class="no">—</td><td class="no">—</td><td class="no">—</td><td class="yes">✓</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============================== FOOTER ============================== -->
+  <footer class="sc-wrap">
+    <div class="sc-footer">
+      <div>
+        <b>DIGITAL SMART ID</b> · <span id="scFootInst">Aurora Institute of Technology</span><br>
+        Node HTTP API + static multi-page app · persisted to Supabase project <b>vbqfqxajvcbjsafpuvqw</b> · DigiLocker &amp; UPI are simulated locally.
+      </div>
+      <div class="sc-nav-actions" style="flex-wrap:wrap">
+        <button type="button" class="sc-btn sm" id="scReset"><span class="icon">restart_alt</span>Reset demo data</button>
+        <a class="sc-btn sm" href="/app/login.html"><span class="icon">login</span>Login</a>
+        <a class="sc-btn sm" href="/app/verify.html"><span class="icon">verified_user</span>Verifier</a>
+        <a class="sc-btn sm" href="https://github.com/Yashu-JP/ID-exa" target="_blank" rel="noopener"><span class="icon">code</span>GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/app/assets/js/app.js"></script>
+  <script src="/index.js"></script>
+</body>
+</html>

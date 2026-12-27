@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="daylight">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0B1638">
+  <title>Admin Console · DIGITAL SMART ID</title>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('dsid-theme')||'daylight'}catch(e){}</script>
+  <link rel="stylesheet" href="assets/css/theme.css">
+  <link rel="stylesheet" href="assets/css/ui.css">
+  <link rel="stylesheet" href="assets/css/pages.css">
+  <link rel="stylesheet" href="assets/css/staff.css">
+</head>
+<body>
+  <div class="app tint-indigo">
+    <header class="topbar" id="topbar"></header>
+    <main class="main">
+      <div class="page-head enter">
+        <div>
+          <div class="page-eyebrow"><span class="icon">admin_panel_settings</span>Administrator</div>
+          <h1 class="page-title" id="adminTitle">Control room</h1>
+          <p class="page-sub" id="adminSub">Registry, academics, canteen menu, accounts and a tamper-evident audit trail — all in one place.</p>
+        </div>
+      </div>
+
+      <div class="filter-chips sub-tabs enter" id="adminTabs" role="tablist" aria-label="Admin sections" style="margin-bottom:14px">
+        <button type="button" role="tab" class="fchip on" data-tab="overview" aria-selected="true">Overview</button>
+        <button type="button" role="tab" class="fchip" data-tab="students" aria-selected="false">Students</button>
+        <button type="button" role="tab" class="fchip" data-tab="academics" aria-selected="false">Academics</button>
+        <button type="button" role="tab" class="fchip" data-tab="canteen" aria-selected="false">Canteen</button>
+        <button type="button" role="tab" class="fchip" data-tab="audit" aria-selected="false">Audit</button>
+      </div>
+
+      <!-- ============================ OVERVIEW ============================ -->
+      <section id="tab-overview" class="admin-tab on" role="tabpanel" aria-label="Overview">
+        <div id="ovHero">
+          <div class="card ink"><div class="skeleton" style="height:170px;background:rgba(255,255,255,.12)"></div></div>
+        </div>
+
+        <div class="quick-grid" id="quickGrid">
+          <button type="button" class="quick-action" data-action="add-student"><span class="bubble indigo"><span class="icon">person_add</span></span>New student</button>
+          <button type="button" class="quick-action" data-action="notice"><span class="bubble amber"><span class="icon">campaign</span></span>Broadcast notice</button>
+          <button type="button" class="quick-action" data-action="export"><span class="bubble teal"><span class="icon">download</span></span>Export audit CSV</button>
+          <button type="button" class="quick-action" data-action="reset"><span class="bubble rose"><span class="icon">restart_alt</span></span>Reset demo data</button>
+        </div>
+
+        <div class="card section-card">
+          <div class="section-head" style="margin-bottom:0">
+            <div><div class="section-title">Institution pulse</div><div class="section-sub" id="ovInstSub">Registry, attendance and ledger at a glance</div></div>
+            <span class="bubble indigo sm"><span class="icon">monitoring</span></span>
+          </div>
+          <div class="overview-list" id="ovStats"></div>
+        </div>
+
+        <div class="card section-card">
+          <div class="section-head" style="margin-bottom:0">
+            <div><div class="section-title">System settings</div><div class="section-sub">Thresholds, QR validity and institution profile</div></div>
+            <span class="bubble teal sm"><span class="icon">tune</span></span>
+          </div>
+          <form id="settingsForm" novalidate style="display:flex;flex-direction:column;gap:10px">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:9px">
+              <div class="field" style="margin:0">
+                <label for="setThreshold">Min attendance %</label>
+                <input class="input" id="setThreshold" type="number" min="50" max="95" step="1" inputmode="numeric">
+              </div>
+              <div class="field" style="margin:0">
+                <label for="setTtl">QR validity (s)</label>
+                <input class="input" id="setTtl" type="number" min="30" max="600" step="1" inputmode="numeric">
+              </div>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:9px">
+              <div class="field" style="margin:0">
+                <label for="setYear">Academic year</label>
+                <input class="input" id="setYear" type="text" maxlength="16" placeholder="2026–27" autocomplete="off">
+              </div>
+              <div class="field" style="margin:0">
+                <label for="setSemester">Current semester</label>
+                <input class="input" id="setSemester" type="text" maxlength="30" placeholder="Semester 5" autocomplete="off">
+              </div>
+            </div>
+            <div class="hr-text">Institution</div>
+            <div class="field" style="margin:0">
+              <label for="setInstName">Name</label>
+              <input class="input" id="setInstName" type="text" maxlength="80" autocomplete="off">
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:9px">
+              <div class="field" style="margin:0">
+                <label for="setInstShort">Short code</label>
+                <input class="input" id="setInstShort" type="text" maxlength="10" autocomplete="off">
+              </div>
+              <div class="field" style="margin:0">
+                <label for="setInstCity">City</label>
+                <input class="input" id="setInstCity" type="text" maxlength="60" autocomplete="off">
+              </div>
+            </div>
+            <div class="field" style="margin:0">
+              <label for="setInstMotto">Motto</label>
+              <input class="input" id="setInstMotto" type="text" maxlength="90" autocomplete="off">
+            </div>
+            <div class="modal-error" id="setError" hidden></div>
+            <div class="form-actions">
+              <button type="submit" class="btn primary grow" id="saveSettingsBtn"><span class="icon">save</span>Save settings</button>
+            </div>
+            <div class="hint">Changing the threshold re-grades every student's attendance risk immediately. Changing QR validity applies to newly issued tokens.</div>
+          </form>
+        </div>
+
+        <div class="card section-card">
+          <div class="section-head" style="margin-bottom:0">
+            <div><div class="section-title">Notices</div><div class="section-sub">Broadcast to every student's notification tray</div></div>
+            <button type="button" class="btn xs soft" data-action="notice"><span class="icon">add</span>New</button>
+          </div>
+          <div class="stack" id="ovNotices" style="gap:8px"></div>
+        </div>
+
+        <div class="card section-card">
+          <div class="section-head" style="margin-bottom:0">
+            <div><div class="section-title">Recent audit activity</div><div class="section-sub">Newest first · hash-chained</div></div>
+            <button type="button" class="btn xs ghost" data-goto="audit">View all<span class="icon">chevron_right</span></button>
+          </div>
+          <div id="ovAudit"><div class="skeleton" style="height:120px"></div></div>
+        </div>
+
+        <div class="card section-card">
+          <div class="section-head" style="margin-bottom:0">
+            <div><div class="section-title">Signing key &amp; audit chain</div><div class="section-sub">Ed25519 key that signs every QR credential</div></div>
+            <span class="bubble mint sm"><span class="icon">key</span></span>
+          </div>
+          <div id="ovKey"></div>
+        </div>
+      </section>
+
+      <!-- ============================ STUDENTS ============================ -->
+      <section id="tab-students" class="admin-tab" role="tabpanel" aria-label="Students" hidden>
+        <div class="toolbar">
+          <div class="input-wrap">
+            <span class="icon">search</span>
+            <input class="input" id="stuSearch" type="search" placeholder="Search name, roll number, department…" autocomplete="off" aria-label="Search students">
+          </div>
+          <button type="button" class="btn primary sm" id="addStudentBtn"><span class="icon">person_add</span>Add</button>
+        </div>
+        <div class="filter-chips" id="stuFilters">
+          <button type="button" class="fchip on" data-filter="all">All students</button>
+          <button type="button" class="fchip" data-filter="risk">Below threshold</button>
+          <button type="button" class="fchip" data-filter="dues">With dues</button>
+        </div>
+        <div class="list-count" id="stuCount"></div>
+        <div class="stack" id="stuList" style="gap:8px">
+          <div class="skeleton" style="height:70px;border-radius:16px"></div>
+          <div class="skeleton" style="height:70px;border-radius:16px"></div>
+          <div class="skeleton" style="height:70px;border-radius:16px"></div>
+        </div>
+      </section>
+
+      <!-- ============================ ACADEMICS =========================== -->
+      <section id="tab-academics" class="admin-tab" role="tabpanel" aria-label="Academics" hidden>
+        <div id="acadHero"></div>
+        <div class="section-head" style="margin-bottom:0">
+          <div><div class="section-title">Subjects</div><div class="section-sub" id="acadSub">Live attendance record for the demo student</div></div>
+          <button type="button" class="btn primary sm" id="addSubjectBtn"><span class="icon">add</span>Subject</button>
+        </div>
+        <div class="stack" id="subjList" style="gap:8px">
+          <div class="skeleton" style="height:66px;border-radius:16px"></div>
+          <div class="skeleton" style="height:66px;border-radius:16px"></div>
+        </div>
+      </section>
+
+      <!-- ============================ CANTEEN ============================= -->
+      <section id="tab-canteen" class="admin-tab" role="tabpanel" aria-label="Canteen" hidden>
+        <div id="canteenHero"></div>
+        <div class="section-head" style="margin-bottom:0">
+          <div><div class="section-title">Menu items</div><div class="section-sub" id="menuSub">Prices, categories and availability</div></div>
+          <button type="button" class="btn primary sm" id="addItemBtn"><span class="icon">add</span>Item</button>
+        </div>
+        <div class="stack" id="itemList" style="gap:8px">
+          <div class="skeleton" style="height:58px;border-radius:16px"></div>
+          <div class="skeleton" style="height:58px;border-radius:16px"></div>
+        </div>
+        <div class="card section-card">
+          <div class="section-head" style="margin-bottom:0">
+            <div><div class="section-title">Quick sale · demo student</div><div class="section-sub">Charge a purchase straight to Aarav's cafe ledger — it appears instantly in the student app</div></div>
+            <span class="bubble rose sm"><span class="icon">point_of_sale</span></span>
+          </div>
+          <div class="quick-sale">
+            <div class="quick-sale-row">
+              <select class="select" id="qsItem" aria-label="Menu item"></select>
+              <input class="input qty-input" id="qsQty" type="number" min="1" max="20" step="1" value="1" inputmode="numeric" aria-label="Quantity">
+            </div>
+            <button type="button" class="btn dark w-full" id="qsBtn"><span class="icon">add_shopping_cart</span>Add to ledger</button>
+            <div class="hint" id="qsHint">Simulated purchase — the canteen counter collects payment.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================== AUDIT ============================= -->
+      <section id="tab-audit" class="admin-tab" role="tabpanel" aria-label="Audit log" hidden>
+        <div class="toolbar">
+          <div class="input-wrap">
+            <span class="icon">search</span>
+            <input class="input" id="logSearch" type="search" placeholder="Search actor, action, detail, ref…" autocomplete="off" aria-label="Search audit logs">
+          </div>
+          <button type="button" class="btn dark sm" id="exportLogsBtn"><span class="icon">download</span>CSV</button>
+        </div>
+        <div class="filter-chips" id="logFilters">
+          <button type="button" class="fchip on" data-cat="all">All</button>
+          <button type="button" class="fchip" data-cat="auth">Auth</button>
+          <button type="button" class="fchip" data-cat="id">Digital ID</button>
+          <button type="button" class="fchip" data-cat="ledger">Ledger</button>
+          <button type="button" class="fchip" data-cat="attendance">Attendance</button>
+          <button type="button" class="fchip" data-cat="vault">Vault</button>
+          <button type="button" class="fchip" data-cat="admin">Admin</button>
+        </div>
+        <div class="filter-chips" id="logStatus">
+          <button type="button" class="fchip on" data-status="all">Any status</button>
+          <button type="button" class="fchip" data-status="ok">Success</button>
+          <button type="button" class="fchip" data-status="deny">Denied</button>
+        </div>
+        <div id="chainHost"></div>
+        <div class="list-count" id="logCount"></div>
+        <div class="card" id="logCard" style="padding:6px 15px 10px">
+          <div id="logList">
+            <div class="skeleton" style="height:58px;margin:8px 0"></div>
+            <div class="skeleton" style="height:58px;margin:8px 0"></div>
+            <div class="skeleton" style="height:58px;margin:8px 0"></div>
+          </div>
+        </div>
+        <div class="hint" id="logMoreHint"></div>
+      </section>
+    </main>
+    <div class="dock-wrap"><nav class="dock" id="dock" aria-label="Primary navigation"></nav></div>
+  </div>
+
+  <script src="assets/js/app.js"></script>
+  <script src="assets/js/admin-crud.js"></script>
+  <script src="assets/js/admin.js"></script>
+</body>
+</html>

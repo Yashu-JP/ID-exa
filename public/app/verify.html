@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="daylight">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#060D19">
+  <meta name="description" content="Public verifier for DIGITAL SMART ID credentials — Ed25519 signature, validity window and registry checks with zero personal data in the QR token.">
+  <title>Verify Credential · DIGITAL SMART ID</title>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('dsid-theme')||'daylight'}catch(e){}</script>
+  <link rel="stylesheet" href="assets/css/theme.css">
+  <link rel="stylesheet" href="assets/css/ui.css">
+  <link rel="stylesheet" href="assets/css/external.css">
+</head>
+<body class="verify-body">
+  <nav class="v-nav" aria-label="Verification header">
+    <a class="v-brand" href="/">
+      <span class="brand-mark"><span class="icon">badge</span></span>
+      <span style="min-width:0">
+        <b>DIGITAL SMART ID</b>
+        <span id="vInst">Credential verifier</span>
+      </span>
+    </a>
+    <div class="v-nav-actions">
+      <button type="button" class="btn glass icon-only sm" id="vTheme" aria-label="Toggle colour theme" title="Toggle colour theme"></button>
+      <a class="btn glass" href="/app/login.html"><span class="icon">apps</span>Open app</a>
+    </div>
+  </nav>
+
+  <main class="v-main">
+    <header class="v-hero">
+      <div class="v-eyebrow"><span class="icon">verified_user</span>Public credential verification</div>
+      <h1>Verify a <em>Digital Smart ID</em></h1>
+      <p>Scan or paste a student's live QR token to check its Ed25519 signature, validity window and institution registry. The token carries no name, roll number, APAAR or photo — identity is resolved only after the signature checks out.</p>
+    </header>
+
+    <div id="vOut" aria-live="polite">
+      <div class="v-card">
+        <div class="v-loading">
+          <span class="spinner" aria-hidden="true"></span>
+          <b>Checking credential…</b>
+          <span>Verifying the Ed25519 signature, validity window and registry record.</span>
+        </div>
+      </div>
+    </div>
+
+    <section class="v-privacy" aria-label="Privacy guarantees">
+      <div class="v-privacy-item seen">
+        <span class="icon">visibility</span>
+        <div><b>Shown to a verifier</b><span>Name, roll number, department, year, status, document checklist and masked APAAR.</span></div>
+      </div>
+      <div class="v-privacy-item hidden-item">
+        <span class="icon">visibility_off</span>
+        <div><b>Never shown here</b><span>Full APAAR / ABC ID, document files, attendance percentages, cafe dues and contact details.</span></div>
+      </div>
+      <div class="v-privacy-item never">
+        <span class="icon">qr_code_2</span>
+        <div><b>Never inside the QR token</b><span>Only a signed key id, random token id and issued/expiry timestamps.</span></div>
+      </div>
+    </section>
+
+    <section class="v-card" style="margin-top:14px" aria-label="Signing key">
+      <div class="v-sub" style="margin-bottom:10px"><span>Institution signing key</span><span class="tag mint" id="vKeyStatus">Ed25519</span></div>
+      <div class="v-key-grid" id="vKeyGrid">
+        <div class="v-key-item"><span>Algorithm</span><code>EdDSA · Ed25519</code></div>
+        <div class="v-key-item"><span>Key id</span><code id="vKeyKid">loading…</code></div>
+        <div class="v-key-item"><span>Fingerprint</span><code id="vKeyFp">loading…</code></div>
+        <div class="v-key-item"><span>JWKS endpoint</span><code>/api/.well-known/jwks.json</code></div>
+      </div>
+      <div class="hint" style="margin-top:10px;display:flex;gap:6px;align-items:flex-start">
+        <span class="icon" style="font-size:15px;margin-top:1px">info</span>
+        <span>Every verification attempt — valid or rejected — is appended to the institution's hash-chained audit trail.</span>
+      </div>
+    </section>
+
+    <footer class="v-foot">
+      <b>DIGITAL SMART ID</b> · Aurora Institute of Technology · simulated campus credential platform<br>
+      Tokens are signed with Ed25519 and expire in seconds. DigiLocker and UPI flows are simulated locally.
+    </footer>
+  </main>
+
+  <script src="assets/js/app.js"></script>
+  <script src="assets/js/verify.js"></script>
+</body>
+</html>
