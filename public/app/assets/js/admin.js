@@ -11,7 +11,7 @@
   const TABS = ['overview', 'students', 'academics', 'canteen', 'audit'];
   const HEADINGS = {
     overview: ['Control room', 'Registry, academics, canteen menu, accounts and a tamper-evident audit trail — all in one place.'],
-    students: ['Students', 'Add, edit, nudge and remove registry records — the live demo record stays synced from modules.'],
+    students: ['Students', 'Add, edit, nudge and remove student registry records.'],
     academics: ['Academics', 'Subjects and live attendance counters that drive the Bunk Manager.'],
     canteen: ['Canteen menu', 'Control what the counter sells — names, prices, categories and availability.'],
     audit: ['Audit trail', 'Every scan, login, payment and admin change — hash-chained so tampering is detectable.'],
@@ -436,9 +436,12 @@
       A.goto('students');
       if (!loadedOnce.students && A.crud.loadStudents) { loadedOnce.students = true; A.crud.loadStudents().then(() => A.crud.openStudentModal && A.crud.openStudentModal(null)); }
       else if (A.crud.openStudentModal) A.crud.openStudentModal(null);
+    } else if (act === 'add-subject') {
+      A.goto('academics');
+      if (!loadedOnce.academics && A.crud.loadAcademics) { loadedOnce.academics = true; A.crud.loadAcademics().then(() => A.crud.openSubjectModal && A.crud.openSubjectModal(null)); }
+      else if (A.crud.openSubjectModal) A.crud.openSubjectModal(null);
     } else if (act === 'notice') A.openNoticeModal();
     else if (act === 'export') exportCsv(b);
-    else if (act === 'reset') A.resetDemo();
   });
   document.addEventListener('click', (e) => {
     const b = e.target.closest('[data-action="notice"]');

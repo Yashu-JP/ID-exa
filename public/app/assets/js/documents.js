@@ -220,10 +220,35 @@
     $('upCategory').innerHTML = state.categories.map((c) => `<option value="${DS.esc(c.id)}">${DS.esc(c.label)}${c.essential ? ' · essential' : ''}</option>`).join('');
   }
 
+  const IMAGE_ONLY_CATS = ['passport_photo', 'signature'];
+  const DOC_CONTENT_HINTS = [
+    { label: 'a resume / CV', re: /(^|[^a-z])(resume|cv|curriculum|biodata|bio[-_ ]?data|cover[-_ ]?letter|portfolio)([^a-z]|$)/i, allowedCats: ['other'] },
+    { label: 'a marksheet / transfer certificate', re: /(^|[^a-z])(marksheet|mark[-_ ]?sheet|transcript|grade[-_ ]?sheet|transfer[-_ ]?cert|tc[-_ ]?cert)([^a-z]|$)/i, allowedCats: ['marksheet_tc', 'other'] },
+    { label: 'a fee receipt / invoice', re: /(^|[^a-z])(receipt|invoice|challan|fee[-_ ]?receipt|tuition[-_ ]?fee)([^a-z]|$)/i, allowedCats: ['admission_receipt', 'other'] },
+    { label: 'a government ID / Aadhaar / APAAR document', re: /(^|[^a-z])(aadhaar|aadhar|apaar|pan[-_ ]?card|voter[-_ ]?id|driving[-_ ]?lic|abc[-_ ]?id)([^a-z]|$)/i, allowedCats: ['govt_id_apaar', 'other'] },
+    { label: 'a signature specimen', re: /(^|[^a-z])(signature|sig[-_ ]?specimen|autograph)([^a-z]|$)/i, allowedCats: ['signature', 'other'] },
+    { label: 'a medical / blood group certificate', re: /(^|[^a-z])(medical|blood[-_ ]?group|health[-_ ]?cert|prescription|fitness[-_ ]?cert)([^a-z]|$)/i, allowedCats: ['blood_medical', 'other'] },
+    { label: 'a passport / ID photograph', re: /(^|[^a-z])(passport[-_ ]?photo|id[-_ ]?photo|selfie|headshot|portrait|profile[-_ ]?pic)([^a-z]|$)/i, allowedCats: ['passport_photo', 'other'] },
+  ];
+
+  function checkCategoryMatch(fileName, category, ext) {
+    const label = catMeta(category).label || category;
+    if (IMAGE_ONLY_CATS.includes(category) && ext === 'pdf') {
+      return `${fileName}: ${label} must be an image (JPG or PNG), not a PDF. Please upload a valid photo/image.`;
+    }
+    for (const h of DOC_CONTENT_HINTS) {
+      if (h.re.test(fileName) && !h.allowedCats.includes(category)) {
+        return `${fileName}: looks like ${h.label}, not ${label}. Please upload the correct document for "${label}".`;
+      }
+    }
+    return null;
+  }
+
   function addFiles(fileList) {
     const incoming = Array.from(fileList || []);
     if (!incoming.length) return;
     const active = queue.filter((q) => q.status !== 'failed').length;
+    const selectedCat = $('upCategory').value || 'other';
     let added = 0;
     for (const file of incoming) {
       if (active + added >= MAX_FILES) { DS.toast(`Up to ${MAX_FILES} documents can be queued at a time.`, 'warn'); break; }
@@ -231,8 +256,10 @@
       if (!EXT_OK.includes(ext)) { DS.toast(`${file.name}: only PDF, PNG or JPG files are allowed.`, 'danger'); continue; }
       if (file.size === 0) { DS.toast(`${file.name}: the file is empty.`, 'danger'); continue; }
       if (file.size > MAX_FILE) { DS.toast(`${file.name}: files must be 6 MB or smaller.`, 'danger'); continue; }
+      const mismatch = checkCategoryMatch(file.name, selectedCat, ext);
+      if (mismatch) { DS.toast(mismatch, 'danger', 'block'); continue; }
       if (queue.some((q) => q.file.name === file.name && q.file.size === file.size && q.status !== 'failed' && q.status !== 'done')) continue;
-      queue.push({ id: `q_${++qseq}`, file, category: $('upCategory').value || 'other', status: 'queued', progress: 0, error: null });
+      queue.push({ id: `q_${++qseq}`, file, category: selectedCat, status: 'queued', progress: 0, error: null });
       added += 1;
     }
     renderQueue();

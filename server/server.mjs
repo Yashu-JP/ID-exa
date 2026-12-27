@@ -21,9 +21,10 @@ import {
   attendancePayload, computeSubject, overall, ledgerSummary, liveLedgerPayload, liveBalance,
   cohortBalance, totalCanteenDues, belowThresholdCount, listStudents, getApaarPlain, apaarPublic, maskApaar,
   documentsPayload, placeholderDocumentBuffer, round2, DAY, HOUR, MIN,
-  initPersistence, persistNow,
+  initPersistence, persistNow, ensureConfiguredAccounts,
+  hashVerificationCode, verifyVerificationCode, emptyTimetable,
 } from './lib/store.mjs';
-import { signToken, verifyToken } from './lib/credential.mjs';
+import { signToken, verifyToken, signBillToken, verifyBillToken } from './lib/credential.mjs';
 import { persistenceInfo, supabaseConfig, flushSync } from './lib/supabase.mjs';
 import { makeSimplePdf } from './lib/pdf.mjs';
 
@@ -147,8 +148,9 @@ function userPublic(u) {
     title: u.title || '',
     initials: initialOf(u.name),
     email: (u.identifiers || []).find((x) => x.includes('@')) || u.identifiers?.[0] || '',
-    home: ROLE_HOME[u.role] || '/app/login.html',
+    home: ROLE_HOME[u.role] || '/app/index.html',
     core: !!u.core,
+    emailVerified: u.emailVerified !== false,
   };
 }
 
@@ -497,7 +499,9 @@ route('GET', '/api/public/institution', ({ res }) => {
     name: d.institution.name, short: d.institution.short, city: d.institution.city, motto: d.institution.motto,
     academicYear: d.settings.academicYear, semester: d.settings.currentSemester,
     threshold: d.settings.minAttendancePercent,
-    demoAccounts: d.users.filter((u) => u.core).map((u) => ({ role: u.role, roleLabel: ROLE_LABELS[u.role], identifier: u.identifiers[0], demoPassword: null })),
+    departments: DEPARTMENTS,
+    emailVerificationMode: process.env.RESEND_API_KEY ? 'email' : 'local',
+    demoAccounts: [],
   });
 });
 
@@ -524,7 +528,11 @@ route('POST', '/api/auth/login', async (ctx) => {
   if (!user || !verifyPassword(password, user.password)) {
     audit('auth.login', `Failed sign-in attempt for "${identifier || '(empty)'}"`, { actor: identifier || 'Unknown', role: 'public', status: 'deny' });
     saveDb();
-    throw new ApiError(401, 'INVALID_CREDENTIALS', 'Incorrect institutional ID or password. Try a demo account below.');
+    throw new ApiError(401, 'INVALID_CREDENTIALS', 'Incorrect email or password.');
+  }
+  if (user.emailVerified === false) {
+    const email = (user.identifiers || []).find((x) => x.includes('@')) || '';
+    throw new ApiError(403, 'EMAIL_NOT_VERIFIED', 'Please verify your email address before signing in.', { email });
   }
   const sid = crypto.randomBytes(24).toString('hex');
   d.sessions[sid] = { userId: user.id, createdAt: Date.now() };
@@ -533,17 +541,209 @@ route('POST', '/api/auth/login', async (ctx) => {
   sendJson(res, 200, { ok: true, user: userPublic(user), redirectUrl: ROLE_HOME[user.role] }, { 'Set-Cookie': sessionCookie(sid, SESSION_TTL / 1000) });
 });
 
-route('POST', '/api/auth/demo', async ({ req, res }) => {
+/* ---- student sign-up & email verification ---- */
+
+const VERIFY_TTL = 15 * MIN;
+const RESEND_COOLDOWN = 30 * 1000;
+const MAX_VERIFY_ATTEMPTS = 5;
+
+async function sendVerificationEmail(toEmail, name, code) {
+  const apiKey = String(process.env.RESEND_API_KEY || '').trim();
+  const from = String(process.env.EMAIL_FROM || 'DIGITAL SMART ID <onboarding@resend.dev>').trim();
+  if (!apiKey) return { sent: false, mode: 'local' };
+  const resp = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      from,
+      to: [toEmail],
+      subject: `${code} is your DIGITAL SMART ID verification code`,
+      html: `<div style="font-family:sans-serif;max-width:480px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px">
+        <h2 style="margin:0 0 8px;color:#0B1830">Verify your student account</h2>
+        <p style="color:#475569;margin:0 0 18px">Hi ${name}, enter this 6-digit code in DIGITAL SMART ID to verify your email:</p>
+        <div style="font-size:32px;font-weight:700;letter-spacing:8px;color:#4f46e5;background:#eef2ff;padding:16px;text-align:center;border-radius:10px">${code}</div>
+        <p style="color:#64748b;font-size:12px;margin:16px 0 0">This code expires in 15 minutes. If you did not sign up, you can ignore this email.</p>
+      </div>`,
+    }),
+  });
+  if (!resp.ok) {
+    console.warn('[email] Resend returned status', resp.status);
+    return { sent: false, mode: 'local' };
+  }
+  return { sent: true, mode: 'email' };
+}
+
+function issueEmailCode(user) {
+  const code = String(crypto.randomInt(100000, 1000000));
+  user.verification = {
+    ...hashVerificationCode(code),
+    expiresAt: Date.now() + VERIFY_TTL,
+    sentAt: Date.now(),
+    attempts: 0,
+  };
+  return code;
+}
+
+route('POST', '/api/auth/signup', async ({ req, res }) => {
   const body = await jsonBody(req);
-  const role = str(body.role, 20);
   const d = getDb();
-  const user = d.users.find((u) => u.role === role && u.core);
-  if (!user) throw new ApiError(400, 'UNKNOWN_ROLE', 'Unknown demo role.');
+  const name = str(body.name, 60);
+  const email = str(body.email, 120).toLowerCase();
+  const rollRaw = str(body.roll, 24).toUpperCase();
+  const deptCode = str(body.deptCode || 'CSE', 12).toUpperCase();
+  const year = ['First Year', 'Second Year', 'Third Year', 'Fourth Year'].includes(body.year) ? body.year : 'First Year';
+  const password = String(body.password || '');
+  const confirmPassword = body.confirmPassword !== undefined ? String(body.confirmPassword) : password;
+
+  if (name.length < 2) throw new ApiError(400, 'INVALID_NAME', 'Enter your full name (at least 2 characters).');
+  if (!/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(email)) {
+    throw new ApiError(400, 'INVALID_EMAIL', 'Enter a valid email address (for example, name@college.edu).');
+  }
+  if (password.length < 8) throw new ApiError(400, 'WEAK_PASSWORD', 'Password must be at least 8 characters long.');
+  if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+    throw new ApiError(400, 'WEAK_PASSWORD', 'Password must include both letters and numbers.');
+  }
+  if (password !== confirmPassword) throw new ApiError(400, 'PASSWORD_MISMATCH', 'Passwords do not match.');
+  if (rollRaw && !/^[A-Z0-9]{4,20}$/.test(rollRaw)) {
+    throw new ApiError(400, 'INVALID_ROLL', 'Roll number must be 4–20 letters or digits.');
+  }
+  if (d.users.some((u) => (u.identifiers || []).some((id) => id.toLowerCase() === email))) {
+    throw new ApiError(409, 'EMAIL_EXISTS', 'An account with this email already exists. Try signing in instead.');
+  }
+  const roll = rollRaw || `STU${String(nextSeq('student', 100)).padStart(3, '0')}`;
+  if (listStudents().some((s) => s.roll.toUpperCase() === roll)) {
+    throw new ApiError(409, 'ROLL_EXISTS', 'A student with this roll number is already registered.');
+  }
+  const dept = DEPARTMENTS.find((x) => x.code === deptCode) || DEPARTMENTS[0];
+  const userId = slugId('u');
+  const stuId = `coh_${nextSeq('student', 1)}`;
+  const newUser = {
+    id: userId,
+    role: 'student',
+    name,
+    title: `Student · ${dept.code}, ${year}`,
+    identifiers: [email, roll.toLowerCase()],
+    password: hashPassword(password),
+    emailVerified: false,
+    studentId: stuId,
+    core: false,
+    createdAt: Date.now(),
+  };
+  const code = issueEmailCode(newUser);
+  d.users.push(newUser);
+  d.cohort.push({
+    id: stuId,
+    ownerUserId: userId,
+    name,
+    roll,
+    deptCode: dept.code,
+    deptName: dept.name,
+    year,
+    email,
+    attendancePct: 0,
+    dues: 0,
+    openingDues: 0,
+    joinedAt: Date.now(),
+    ledger: { entries: [], receipts: [] },
+    workspace: {
+      phone: '',
+      photo: null,
+      blood_group: '',
+      degree: 'B.Tech',
+      semester: d.settings.currentSemester || 'Semester I',
+      valid_till: '31 May 2028',
+      issued_on: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+      subjects: [],
+      timetable: emptyTimetable(),
+      documents: [],
+      notifications: [],
+      activity: [],
+      apaar: { linked: false, enc: null, lastSyncedAt: null, provider: null },
+    },
+  });
+  audit('auth.signup', `New student registered · ${name} (${roll}) · awaiting email verification`, { actor: name, role: 'student', status: 'ok' });
+  saveDb();
+  let delivery = { sent: false, mode: 'local' };
+  try { delivery = await sendVerificationEmail(email, name, code); } catch (_) { /* fallback to local */ }
+  sendJson(res, 201, {
+    ok: true,
+    verificationRequired: true,
+    email,
+    roll,
+    deliveryMode: delivery.mode,
+    devCode: delivery.mode === 'local' ? code : undefined,
+    expiresInSeconds: Math.floor(VERIFY_TTL / 1000),
+    message: delivery.mode === 'email'
+      ? `We sent a 6-digit verification code to ${email}.`
+      : 'Account created. Enter the 6-digit verification code below to activate your email.',
+  });
+});
+
+route('POST', '/api/auth/verify-email', async ({ req, res }) => {
+  const body = await jsonBody(req);
+  const email = str(body.email, 120).toLowerCase();
+  const code = str(body.code, 12).replace(/\D/g, '');
+  const d = getDb();
+  const user = d.users.find((u) => (u.identifiers || []).some((id) => id.toLowerCase() === email));
+  if (!user) throw new ApiError(404, 'USER_NOT_FOUND', 'No account found for that email address.');
+  if (user.emailVerified !== false) {
+    const sid = crypto.randomBytes(24).toString('hex');
+    d.sessions[sid] = { userId: user.id, createdAt: Date.now() };
+    saveDb();
+    sendJson(res, 200, { ok: true, alreadyVerified: true, user: userPublic(user), redirectUrl: ROLE_HOME[user.role] }, { 'Set-Cookie': sessionCookie(sid, SESSION_TTL / 1000) });
+    return;
+  }
+  const v = user.verification;
+  if (!v || !v.hash) throw new ApiError(400, 'NO_CODE', 'No active verification code. Request a new code.');
+  if (Date.now() > v.expiresAt) throw new ApiError(410, 'CODE_EXPIRED', 'This verification code has expired. Click Resend code to get a new one.');
+  if (v.attempts >= MAX_VERIFY_ATTEMPTS) {
+    throw new ApiError(429, 'TOO_MANY_ATTEMPTS', 'Too many incorrect attempts. Request a fresh verification code.');
+  }
+  if (!verifyVerificationCode(code, v)) {
+    v.attempts = (v.attempts || 0) + 1;
+    saveDb();
+    const left = Math.max(0, MAX_VERIFY_ATTEMPTS - v.attempts);
+    throw new ApiError(400, 'INVALID_CODE', left > 0 ? `Incorrect code. ${left} ${left === 1 ? 'attempt' : 'attempts'} left.` : 'Too many incorrect attempts. Request a fresh code.');
+  }
+  user.emailVerified = true;
+  delete user.verification;
   const sid = crypto.randomBytes(24).toString('hex');
   d.sessions[sid] = { userId: user.id, createdAt: Date.now() };
-  audit('auth.login', `Demo sign-in as ${ROLE_LABELS[user.role]}`, actor(user));
+  audit('auth.email_verified', `Email verified for ${email}`, actor(user));
   saveDb();
   sendJson(res, 200, { ok: true, user: userPublic(user), redirectUrl: ROLE_HOME[user.role] }, { 'Set-Cookie': sessionCookie(sid, SESSION_TTL / 1000) });
+});
+
+route('POST', '/api/auth/resend-verification', async ({ req, res }) => {
+  const body = await jsonBody(req);
+  const email = str(body.email, 120).toLowerCase();
+  const d = getDb();
+  const user = d.users.find((u) => (u.identifiers || []).some((id) => id.toLowerCase() === email));
+  if (!user) throw new ApiError(404, 'USER_NOT_FOUND', 'No account found for that email address.');
+  if (user.emailVerified !== false) {
+    sendJson(res, 200, { ok: true, alreadyVerified: true, message: 'This email is already verified. You can sign in now.' });
+    return;
+  }
+  const last = user.verification?.sentAt || 0;
+  const waitMs = RESEND_COOLDOWN - (Date.now() - last);
+  if (waitMs > 0) {
+    throw new ApiError(429, 'COOLDOWN', `Please wait ${Math.ceil(waitMs / 1000)}s before requesting another code.`);
+  }
+  const code = issueEmailCode(user);
+  saveDb();
+  let delivery = { sent: false, mode: 'local' };
+  try { delivery = await sendVerificationEmail(email, user.name, code); } catch (_) { /* fallback */ }
+  sendJson(res, 200, {
+    ok: true,
+    deliveryMode: delivery.mode,
+    devCode: delivery.mode === 'local' ? code : undefined,
+    expiresInSeconds: Math.floor(VERIFY_TTL / 1000),
+    message: delivery.mode === 'email' ? `A new code was sent to ${email}.` : 'A fresh verification code has been generated.',
+  });
+});
+
+route('POST', '/api/auth/demo', async () => {
+  throw new ApiError(403, 'DEMO_DISABLED', 'Demo sign-in is disabled. Sign in with your administrator account.');
 });
 
 route('POST', '/api/auth/logout', ({ req, res, sid, user }) => {
@@ -560,8 +760,43 @@ route('GET', '/api/auth/session', ({ res, user }) => {
 
 /* ---- student profile / notifications / activity ---- */
 
-function mePayload() {
+function mePayload(user) {
   const d = getDb();
+  const cohortStudent = user && user.role === 'student' && user.id !== d.student.user_id
+    ? d.cohort.find((s) => s.ownerUserId === user.id || s.id === user.studentId)
+    : null;
+  if (cohortStudent) {
+    const ws = cohortStudent.workspace || {};
+    const T = d.settings.minAttendancePercent;
+    const subjects = ws.subjects || [];
+    const ov = overall(subjects, T);
+    const docs = ws.documents || [];
+    const essentials = categories.filter((c) => c.essential);
+    const have = essentials.filter((c) => docs.some((doc) => doc.category === c.id)).length;
+    return {
+      profile: {
+        id: cohortStudent.id, name: cohortStudent.name, roll_number: cohortStudent.roll, year: cohortStudent.year,
+        semester: ws.semester || d.settings.currentSemester, degree: ws.degree || 'B.Tech',
+        department_code: cohortStudent.deptCode, department_name: cohortStudent.deptName,
+        institution: d.institution.name, email: cohortStudent.email,
+        phone: ws.phone || '', photo: ws.photo || null, initials: initialOf(cohortStudent.name),
+        blood_group: ws.blood_group || '', valid_till: ws.valid_till || '31 May 2028', issued_on: ws.issued_on || '',
+        apaar: { linked: false, masked: 'XXXX-XXXX-XXXX', full: null, lastSyncedAt: null, provider: null },
+      },
+      summary: {
+        attendancePct: ov.pct, attended: ov.attended, held: ov.held,
+        safeBunks: ov.safe, threshold: T,
+        dues: Math.max(0, cohortBalance(cohortStudent)), docsCount: docs.length,
+        readiness: {
+          have, total: essentials.length,
+          essentials: essentials.map((c) => ({ id: c.id, label: c.short, icon: c.icon, have: docs.some((doc) => doc.category === c.id) })),
+        },
+        idStatus: 'Active',
+        unread: (ws.notifications || []).filter((n) => !n.read).length,
+        atRiskSubject: null,
+      },
+    };
+  }
   const att = attendancePayload();
   const docs = documentsPayload();
   const apaar = apaarPublic();
@@ -586,7 +821,7 @@ function mePayload() {
 
 route('GET', '/api/students/me', ({ res, user }) => {
   requireUser(user, ['student', 'admin', 'faculty']);
-  sendJson(res, 200, mePayload());
+  sendJson(res, 200, mePayload(user));
 });
 
 route('PUT', '/api/students/me', async ({ req, res, user }) => {
@@ -794,7 +1029,42 @@ route('GET', '/api/documents', ({ res, user }) => {
 });
 
 const ALLOWED_EXT = ['pdf', 'png', 'jpg', 'jpeg'];
+const IMAGE_ONLY_CATS = ['passport_photo', 'signature'];
 const MAX_FILE = 6 * 1024 * 1024;
+
+function matchesMagicBytes(buf, ext) {
+  if (!buf || buf.length < 4) return false;
+  if (ext === 'pdf') return buf.slice(0, 5).toString('ascii') === '%PDF-';
+  if (ext === 'png') return buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  if (ext === 'jpg' || ext === 'jpeg') return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  return false;
+}
+
+const DOC_CONTENT_HINTS = [
+  { key: 'resume', label: 'a resume / CV', re: /(^|[^a-z])(resume|cv|curriculum|biodata|bio[-_ ]?data|cover[-_ ]?letter|portfolio)([^a-z]|$)/i, allowedCats: ['other'] },
+  { key: 'marksheet', label: 'a marksheet / transfer certificate', re: /(^|[^a-z])(marksheet|mark[-_ ]?sheet|transcript|grade[-_ ]?sheet|transfer[-_ ]?cert|tc[-_ ]?cert)([^a-z]|$)/i, allowedCats: ['marksheet_tc', 'other'] },
+  { key: 'receipt', label: 'a fee receipt / invoice', re: /(^|[^a-z])(receipt|invoice|challan|fee[-_ ]?receipt|tuition[-_ ]?fee)([^a-z]|$)/i, allowedCats: ['admission_receipt', 'other'] },
+  { key: 'govtid', label: 'a government ID / Aadhaar / APAAR document', re: /(^|[^a-z])(aadhaar|aadhar|apaar|pan[-_ ]?card|voter[-_ ]?id|driving[-_ ]?lic|abc[-_ ]?id)([^a-z]|$)/i, allowedCats: ['govt_id_apaar', 'other'] },
+  { key: 'signature', label: 'a signature specimen', re: /(^|[^a-z])(signature|sig[-_ ]?specimen|autograph)([^a-z]|$)/i, allowedCats: ['signature', 'other'] },
+  { key: 'medical', label: 'a medical / blood group certificate', re: /(^|[^a-z])(medical|blood[-_ ]?group|health[-_ ]?cert|prescription|fitness[-_ ]?cert)([^a-z]|$)/i, allowedCats: ['blood_medical', 'other'] },
+  { key: 'photo', label: 'a passport / ID photograph', re: /(^|[^a-z])(passport[-_ ]?photo|id[-_ ]?photo|selfie|headshot|portrait|profile[-_ ]?pic)([^a-z]|$)/i, allowedCats: ['passport_photo', 'other'] },
+];
+
+function validateDocumentMatch(fileName, category, ext, buf) {
+  const catLabel = categoryLabel(category);
+  if (IMAGE_ONLY_CATS.includes(category) && ext === 'pdf') {
+    return `${fileName}: ${catLabel} must be an image file (JPG or PNG), not a PDF. Please upload a valid photo/image.`;
+  }
+  if (buf && !matchesMagicBytes(buf, ext)) {
+    return `${fileName}: file content does not match the .${ext.toUpperCase()} format. Please upload a genuine, uncorrupted ${ext.toUpperCase()} file.`;
+  }
+  for (const hint of DOC_CONTENT_HINTS) {
+    if (hint.re.test(fileName) && !hint.allowedCats.includes(category)) {
+      return `${fileName}: this file looks like ${hint.label}, not ${catLabel}. Please upload the correct document for "${catLabel}".`;
+    }
+  }
+  return null;
+}
 
 route('POST', '/api/documents', async ({ req, res, user }) => {
   requireUser(user, ['student', 'admin']);
@@ -814,6 +1084,8 @@ route('POST', '/api/documents', async ({ req, res, user }) => {
     try { buf = Buffer.from(String(f.dataBase64 || ''), 'base64'); } catch (_) { buf = Buffer.alloc(0); }
     if (!buf.length) throw new ApiError(400, 'EMPTY_FILE', `${rawName}: the file is empty.`);
     if (buf.length > MAX_FILE) throw new ApiError(413, 'FILE_TOO_LARGE', `${rawName}: files must be 6 MB or smaller.`);
+    const mismatch = validateDocumentMatch(rawName, category, ext, buf);
+    if (mismatch) throw new ApiError(400, 'DOCUMENT_TYPE_MISMATCH', mismatch);
     const mime = ext === 'pdf' ? 'application/pdf' : ext === 'png' ? 'image/png' : 'image/jpeg';
     prepared.push({ name: rawName, category, ext, buf, mime });
   }
@@ -936,9 +1208,324 @@ route('POST', '/api/apaar/link', async ({ req, res, user }) => {
 
 /* ---- ledger & payments ---- */
 
+function ledgerTargetForUser(user) {
+  const d = getDb();
+  if (user.role === 'student' && user.id !== d.student.user_id) {
+    const c = d.cohort.find((s) => s.ownerUserId === user.id || s.id === user.studentId);
+    if (c) return { kind: 'cohort', id: c.id, name: c.name, roll: c.roll, ref: c };
+  }
+  return { kind: 'live', id: d.student.id, name: d.student.name, roll: d.student.roll_number, ref: d.student };
+}
+
+function parseUpiUri(raw) {
+  const s = String(raw || '').trim();
+  if (!/^upi:\/\/pay\?/i.test(s)) return null;
+  try {
+    const q = new URL(s.replace(/^upi:\/\//i, 'https://upi.local/'));
+    const pa = str(q.searchParams.get('pa') || '', 80);
+    const pn = str(q.searchParams.get('pn') || 'Campus Merchant', 60);
+    const am = Number(q.searchParams.get('am') || 0);
+    const tn = str(q.searchParams.get('tn') || '', 120);
+    const tr = str(q.searchParams.get('tr') || '', 40);
+    if (!pa) return null;
+    return {
+      upiId: pa,
+      merchant: pn || pa,
+      amount: Number.isFinite(am) && am > 0 ? round2(am) : 0,
+      title: tn || `Payment to ${pn || pa}`,
+      ref: tr || `UPI/${String(Math.floor(1000 + Math.random() * 9000))}`,
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+function billUrlSignature(entryId, exp, grant) {
+  const d = getDb();
+  return crypto.createHmac('sha256', d.secrets.docUrlKey).update(`bill|${entryId}|${exp}|${grant}`).digest('hex').slice(0, 40);
+}
+
+function inspectScannedBill(rawText, target) {
+  const d = getDb();
+  const text = String(rawText || '').trim();
+  if (!text) return { valid: false, reason: 'EMPTY', message: 'Scan or paste a bill QR code first.' };
+  // 1) Try Ed25519-signed campus Bill QR token
+  if (text.split('.').length === 3 && !/^upi:\/\//i.test(text)) {
+    const res = verifyBillToken(d.keys, text);
+    if (res.ok) {
+      const reg = (d.billRegistry || {})[res.payload.jti] || null;
+      const led = ledgerObjForRef(target);
+      const alreadyRecorded = led.entries.some((e) => e.billJti === res.payload.jti);
+      return {
+        valid: true,
+        kind: 'signed_bill',
+        verified: true,
+        alreadyRecorded,
+        registryMatched: !!reg,
+        message: alreadyRecorded
+          ? 'Signature valid, but this bill is already recorded in your ledger.'
+          : 'Ed25519 signature verified — authentic campus bill.',
+        bill: {
+          jti: res.payload.jti,
+          billId: res.payload.billId,
+          title: res.payload.title,
+          amount: round2(res.payload.amount),
+          merchant: res.payload.merchant,
+          ref: res.payload.ref || res.payload.billId,
+          cycleKey: res.payload.cycleKey || d.ledger.cycle.key,
+          issuedAt: res.payload.iat * 1000,
+          expiresAt: res.payload.exp * 1000,
+          sigPreview: res.sigPreview,
+          kid: res.header.kid,
+        },
+        qrToken: text,
+      };
+    }
+    if (res.reason !== 'NOT_A_BILL' && res.reason !== 'MALFORMED') {
+      const msgMap = {
+        BAD_SIGNATURE: 'Signature check failed — this bill QR appears altered or forged.',
+        EXPIRED: 'This bill QR has expired. Ask the counter for a fresh QR code.',
+        UNKNOWN_KEY: 'This bill QR was not signed by this institution.',
+        UNSUPPORTED_ALG: 'Unsupported QR signature algorithm.',
+      };
+      return { valid: false, kind: 'signed_bill', reason: res.reason, message: msgMap[res.reason] || 'Could not verify this bill QR.' };
+    }
+  }
+  // 2) Try standard UPI payment QR URI
+  const upi = parseUpiUri(text);
+  if (upi) {
+    const led = ledgerObjForRef(target);
+    const alreadyRecorded = !!(upi.ref && led.entries.some((e) => e.ref === upi.ref));
+    return {
+      valid: true,
+      kind: 'upi',
+      verified: false,
+      alreadyRecorded,
+      message: alreadyRecorded
+        ? 'UPI QR parsed — a bill with this reference is already in your ledger.'
+        : 'UPI payment QR parsed. Verify the merchant and amount before adding it to your ledger.',
+      bill: {
+        jti: null,
+        billId: upi.ref,
+        title: upi.title,
+        amount: upi.amount,
+        merchant: upi.merchant,
+        upiId: upi.upiId,
+        ref: upi.ref,
+        cycleKey: d.ledger.cycle.key,
+      },
+      qrToken: text,
+    };
+  }
+  return {
+    valid: false,
+    reason: 'UNRECOGNISED_QR',
+    message: 'Unrecognised QR code. Scan a signed campus Bill QR or a standard UPI payment QR (upi://pay?... ).',
+  };
+}
+
 route('GET', '/api/ledger/me', ({ res, user }) => {
   requireUser(user, ['student', 'admin']);
-  sendJson(res, 200, liveLedgerPayload());
+  sendJson(res, 200, ledgerPayloadForRef(ledgerTargetForUser(user)));
+});
+
+route('POST', '/api/ledger/bill-qr', async ({ req, res, user }) => {
+  requireUser(user, ['student', 'canteen', 'admin']);
+  const body = await jsonBody(req);
+  const d = getDb();
+  const title = str(body.title, 80) || 'Campus Canteen Bill';
+  const amount = round2(Number(body.amount));
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 100000) {
+    throw new ApiError(400, 'INVALID_AMOUNT', 'Enter a valid bill amount between ₹1 and ₹100,000.');
+  }
+  const merchant = str(body.merchant, 60) || `${d.institution.name} Canteen`;
+  const billId = `BILL-${String(nextSeq('bill', 100)).padStart(4, '0')}`;
+  const ref = str(body.ref, 40) || billId;
+  const ttlSec = Math.min(7 * 86400, Math.max(60, Number(body.ttlSec) || 24 * 3600));
+  const signed = signBillToken(d.keys, { billId, title, amount, merchant, ref, cycleKey: d.ledger.cycle.key, ttlSec });
+  if (!d.billRegistry) d.billRegistry = {};
+  d.billRegistry[signed.jti] = { jti: signed.jti, billId, title, amount, merchant, ref, issuedBy: user.id, createdAt: Date.now(), exp: signed.payload.exp };
+  const keys = Object.keys(d.billRegistry);
+  if (keys.length > 300) {
+    keys.sort((a, b) => d.billRegistry[a].createdAt - d.billRegistry[b].createdAt);
+    for (const k of keys.slice(0, keys.length - 300)) delete d.billRegistry[k];
+  }
+  audit('ledger.bill_qr', `Signed bill QR issued · ${billId} · ${formatInr(amount)} · ${title}`, actor(user));
+  saveDb();
+  sendJson(res, 200, {
+    ok: true,
+    token: signed.token,
+    bill: { billId, title, amount, merchant, ref, jti: signed.jti, expiresAt: signed.expiresAt, cycleKey: d.ledger.cycle.key },
+  });
+});
+
+route('POST', '/api/ledger/bill-qr/verify', async ({ req, res, user }) => {
+  requireUser(user, ['student', 'canteen', 'admin']);
+  const body = await jsonBody(req);
+  const target = ledgerTargetForUser(user);
+  const result = inspectScannedBill(body.qrText || body.token || '', target);
+  audit('ledger.bill_scan', result.valid ? `Bill QR verified (${result.kind}) · ${result.bill.title} · ${formatInr(result.bill.amount)}` : `Bill QR rejected · ${result.reason}`, { ...actor(user), status: result.valid ? 'ok' : 'warn' });
+  saveDb();
+  sendJson(res, result.valid ? 200 : 400, result);
+});
+
+const BILL_CATEGORIES = ['Canteen', 'Library', 'Lab / Store', 'Transport', 'Hostel', 'Other'];
+
+route('POST', '/api/ledger/bills', async ({ req, res, user }) => {
+  requireUser(user, ['student', 'admin']);
+  const body = await jsonBody(req);
+  const d = getDb();
+  const target = ledgerTargetForUser(user);
+  const led = ledgerObjForRef(target);
+
+  let billJti = null;
+  let billVerified = false;
+  let billSource = 'upload';
+  let title = str(body.title, 80);
+  let amount = round2(Number(body.amount));
+  let ref = str(body.ref, 40);
+  let merchant = str(body.merchant, 60);
+
+  if (body.qrToken) {
+    const inspected = inspectScannedBill(body.qrToken, target);
+    if (!inspected.valid) throw new ApiError(400, inspected.reason || 'INVALID_BILL_QR', inspected.message);
+    if (inspected.alreadyRecorded) throw new ApiError(409, 'BILL_ALREADY_RECORDED', 'This bill has already been recorded in your ledger.');
+    billJti = inspected.bill.jti || null;
+    billVerified = !!inspected.verified;
+    billSource = inspected.kind;
+    if (!title) title = inspected.bill.title;
+    if (!Number.isFinite(amount) || amount <= 0) amount = round2(inspected.bill.amount);
+    if (!ref) ref = inspected.bill.ref || inspected.bill.billId;
+    if (!merchant) merchant = inspected.bill.merchant || '';
+  }
+
+  if (title.length < 2) throw new ApiError(400, 'INVALID_TITLE', 'Enter a bill title (at least 2 characters).');
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 100000) {
+    throw new ApiError(400, 'INVALID_AMOUNT', 'Enter a valid bill amount between ₹1 and ₹100,000.');
+  }
+  const category = BILL_CATEGORIES.includes(body.category) ? body.category : 'Canteen';
+  const note = str(body.note, 140);
+  let entryAt = Date.now();
+  if (body.date) {
+    const parsedDate = Date.parse(String(body.date));
+    if (Number.isFinite(parsedDate)) {
+      const dt = new Date(parsedDate);
+      const nowD = new Date();
+      dt.setHours(nowD.getHours(), nowD.getMinutes(), nowD.getSeconds(), 0);
+      entryAt = dt.getTime();
+    }
+  }
+
+  let billFile = null;
+  if (body.file && body.file.dataBase64) {
+    const rawName = path.basename(str(body.file.name, 140) || 'bill');
+    const ext = (rawName.split('.').pop() || '').toLowerCase();
+    if (!ALLOWED_EXT.includes(ext)) throw new ApiError(400, 'UNSUPPORTED_FILE', 'Bill attachment must be a PDF, PNG, JPG or JPEG file.');
+    let buf;
+    try { buf = Buffer.from(String(body.file.dataBase64), 'base64'); } catch (_) { buf = Buffer.alloc(0); }
+    if (!buf.length) throw new ApiError(400, 'EMPTY_FILE', 'The attached bill file is empty.');
+    if (buf.length > MAX_FILE) throw new ApiError(413, 'FILE_TOO_LARGE', 'Bill file must be 6 MB or smaller.');
+    const storedName = `bill_${nextSeq('billfile', 100)}.${ext}`;
+    fs.writeFileSync(path.join(UPLOAD_DIR, storedName), buf);
+    const mime = ext === 'pdf' ? 'application/pdf' : ext === 'png' ? 'image/png' : 'image/jpeg';
+    billFile = { name: rawName, storedName, mime, size: buf.length, uploadedAt: Date.now() };
+  }
+
+  const iconMap = { Canteen: 'restaurant', Library: 'menu_book', 'Lab / Store': 'science', Transport: 'directions_bus', Hostel: 'apartment', Other: 'receipt_long' };
+  const entryId = slugId('led');
+  const detailParts = [category];
+  if (merchant) detailParts.push(merchant);
+  if (note) detailParts.push(note);
+  const entry = {
+    id: entryId,
+    type: 'debit',
+    title,
+    detail: str(detailParts.join(' · '), 180),
+    amount,
+    at: entryAt,
+    method: null,
+    ref: ref || `BILL/${String(Math.floor(1000 + Math.random() * 9000))}`,
+    icon: iconMap[category] || 'receipt_long',
+    billSource,
+    billVerified,
+    billJti,
+    billFile,
+    recordedBy: user.name,
+  };
+  led.entries.push(entry);
+
+  let receipt = null;
+  if (body.status === 'paid') {
+    const payRes = addPayment({
+      target,
+      amount,
+      method: body.method || 'UPI',
+      note: `Bill settled: ${title}`,
+      req,
+    });
+    receipt = payRes.receipt;
+  } else if (target.kind === 'live') {
+    activity('ledger', `Bill added · ${title} (${formatInr(amount)})`, 'ledger');
+  }
+
+  audit(
+    billSource === 'upload' ? 'ledger.bill_upload' : 'ledger.bill_scan',
+    `${billVerified ? 'Verified bill QR' : billSource === 'upi' ? 'UPI bill QR' : 'Uploaded bill'} recorded · ${title} · ${formatInr(amount)} · ${body.status === 'paid' ? 'Paid' : 'Unpaid'}`,
+    actor(user),
+  );
+  saveDb();
+  sendJson(res, 200, {
+    ok: true,
+    entry,
+    receipt,
+    ledger: ledgerPayloadForRef(target),
+  });
+});
+
+route('POST', '/api/ledger/bills/:entryId/download', ({ res, user, params }) => {
+  requireUser(user, ['student', 'admin']);
+  const target = ledgerTargetForUser(user);
+  const led = ledgerObjForRef(target);
+  const entry = led.entries.find((e) => e.id === params.entryId);
+  if (!entry || !entry.billFile) throw new ApiError(404, 'BILL_FILE_NOT_FOUND', 'No bill attachment found for this entry.');
+  const exp = Math.floor(Date.now() / 1000) + 120;
+  const grant = `${user.role}:${user.id}`;
+  const sig = billUrlSignature(entry.id, exp, grant);
+  sendJson(res, 200, {
+    url: `/api/ledger/bills/${encodeURIComponent(entry.id)}/file?exp=${exp}&grant=${encodeURIComponent(grant)}&sig=${sig}&owner=${encodeURIComponent(target.id)}`,
+    expiresAt: exp * 1000,
+    expiresIn: 120,
+    name: entry.billFile.name,
+  });
+});
+
+route('GET', '/api/ledger/bills/:entryId/file', ({ res, params, query }) => {
+  const d = getDb();
+  const exp = Number(query.exp);
+  const grant = String(query.grant || '');
+  const sig = String(query.sig || '');
+  if (!Number.isFinite(exp) || exp * 1000 < Date.now()) {
+    throw new ApiError(410, 'URL_EXPIRED', 'This bill link has expired. Open it again from Cafe Ledger.');
+  }
+  const expected = billUrlSignature(params.entryId, exp, grant);
+  if (!sig || sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
+    throw new ApiError(403, 'INVALID_SIGNATURE', 'This bill download link is invalid.');
+  }
+  let entry = d.ledger.entries.find((e) => e.id === params.entryId);
+  if (!entry && query.owner) {
+    const c = d.cohort.find((s) => s.id === query.owner);
+    entry = c?.ledger?.entries?.find((e) => e.id === params.entryId);
+  }
+  if (!entry || !entry.billFile) throw new ApiError(404, 'BILL_FILE_NOT_FOUND', 'Bill file not found.');
+  const fullPath = path.join(UPLOAD_DIR, entry.billFile.storedName);
+  if (!fs.existsSync(fullPath)) throw new ApiError(404, 'BILL_FILE_MISSING', 'Stored bill file is missing.');
+  const buf = fs.readFileSync(fullPath);
+  const safeName = entry.billFile.name.replace(/[^\w.\- ]+/g, '_');
+  send(res, 200, buf, {
+    'Content-Type': entry.billFile.mime || 'application/octet-stream',
+    'Content-Disposition': `inline; filename="${safeName}"`,
+    'Cache-Control': 'private, max-age=60',
+  });
 });
 
 function buildBillPayload(target) {
@@ -981,7 +1568,7 @@ function findTargetForLedgerRead(user, idOrMe) {
 
 route('GET', '/api/ledger/me/bill', ({ res, user, query }) => {
   requireUser(user, ['student', 'admin', 'canteen']);
-  const target = findTargetForLedgerRead(user, 'me');
+  const target = user.role === 'student' ? ledgerTargetForUser(user) : findTargetForLedgerRead(user, 'me');
   const payload = buildBillPayload(target);
   if (query.month && query.month !== payload.bill.cycle.key) {
     payload.bill.note = `Only the current cycle (${payload.bill.cycle.label}) is available in this simulation.`;
@@ -992,7 +1579,7 @@ route('GET', '/api/ledger/me/bill', ({ res, user, query }) => {
 route('GET', '/api/ledger/me/bill.pdf', ({ res, user }) => {
   requireUser(user, ['student']);
   const d = getDb();
-  const { bill } = buildBillPayload(resolveStudent('me', user));
+  const { bill } = buildBillPayload(ledgerTargetForUser(user));
   const lines = [
     `**Statement of Account · ${bill.cycle.label}**`,
     '',
@@ -1036,7 +1623,7 @@ route('POST', '/api/payment', async ({ req, res, user }) => {
   const body = await jsonBody(req);
   const d = getDb();
   let target;
-  if (user.role === 'student') target = resolveStudent('me', user);
+  if (user.role === 'student') target = ledgerTargetForUser(user);
   else {
     target = resolveStudent(body.studentId, user);
     if (!target) throw new ApiError(404, 'STUDENT_NOT_FOUND', 'Select a valid student before recording a payment.');
@@ -1251,10 +1838,11 @@ route('POST', '/api/admin/students', async ({ req, res, user }) => {
   const roll = str(body.roll, 24).toUpperCase();
   if (!/^[A-Z0-9]{4,20}$/.test(roll)) throw new ApiError(400, 'INVALID_ROLL', 'Roll number must be 4–20 letters/digits.');
   if (listStudents().some((s) => s.roll.toUpperCase() === roll)) throw new ApiError(409, 'ROLL_EXISTS', 'A student with this roll number already exists.');
-  const id = `coh_${nextSeq('student', 1000)}`;
+  const id = `coh_${nextSeq('student', 1)}`;
+  const email = str(body.email, 120).toLowerCase();
   const st = {
     id, roll, ...fields, openingDues: fields.dues,
-    email: `${fields.name.toLowerCase().replace(/[^a-z]+/g, '.')}${String(Math.floor(Math.random() * 90 + 10))}@aurora.edu.in`,
+    email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : '',
     joinedAt: Date.now(), ledger: { entries: [], receipts: [] },
   };
   d.cohort.push(st);
@@ -1265,7 +1853,7 @@ route('POST', '/api/admin/students', async ({ req, res, user }) => {
 
 route('PUT', '/api/admin/students/:id', async ({ req, res, user, params }) => {
   requireUser(user, ['admin']);
-  if (params.id === getDb().student.id) throw new ApiError(400, 'LIVE_RECORD', 'The demo student record is synced from the modules and cannot be edited here.');
+  if (!d.student.placeholder && params.id === d.student.id) throw new ApiError(400, 'LIVE_RECORD', 'The live student record is synced from the modules and cannot be edited here.');
   const d = getDb();
   const st = d.cohort.find((s) => s.id === params.id);
   if (!st) throw new ApiError(404, 'STUDENT_NOT_FOUND', 'Student not found.');
@@ -1281,7 +1869,7 @@ route('PUT', '/api/admin/students/:id', async ({ req, res, user, params }) => {
 route('DELETE', '/api/admin/students/:id', ({ res, user, params }) => {
   requireUser(user, ['admin']);
   const d = getDb();
-  if (params.id === d.student.id) throw new ApiError(400, 'LIVE_RECORD', 'The demo student record cannot be removed.');
+  if (!d.student.placeholder && params.id === d.student.id) throw new ApiError(400, 'LIVE_RECORD', 'The live student record cannot be removed.');
   const idx = d.cohort.findIndex((s) => s.id === params.id);
   if (idx === -1) throw new ApiError(404, 'STUDENT_NOT_FOUND', 'Student not found.');
   const [st] = d.cohort.splice(idx, 1);
@@ -1466,7 +2054,7 @@ route('POST', '/api/admin/users', async ({ req, res, user }) => {
   if (password.length < 6) throw new ApiError(400, 'WEAK_PASSWORD', 'Password must be at least 6 characters.');
   if (d.users.some((u) => (u.identifiers || []).some((id) => id.toLowerCase() === email))) throw new ApiError(409, 'EMAIL_EXISTS', 'An account with this email already exists.');
   const newUser = {
-    id: slugId('u'), role, name, title: `${ROLE_LABELS[role]} · Aurora Institute of Technology`,
+    id: slugId('u'), role, name, title: `${ROLE_LABELS[role]} · ${d.institution.name}`,
     identifiers: [email], password: hashPassword(password), core: false,
   };
   d.users.push(newUser);
@@ -1481,7 +2069,7 @@ route('DELETE', '/api/admin/users/:id', ({ res, user, params }) => {
   if (params.id === user.id) throw new ApiError(400, 'SELF_DELETE', 'You cannot remove the account you are signed in with.');
   const target = d.users.find((u) => u.id === params.id);
   if (!target) throw new ApiError(404, 'USER_NOT_FOUND', 'Account not found.');
-  if (target.core) throw new ApiError(400, 'CORE_ACCOUNT', 'Core demo accounts cannot be removed.');
+  if (target.core) throw new ApiError(400, 'CORE_ACCOUNT', 'The primary administrator account cannot be removed.');
   d.users = d.users.filter((u) => u.id !== params.id);
   for (const [sid, sess] of Object.entries(d.sessions)) {
     if (sess.userId === params.id) delete d.sessions[sid];
@@ -1617,11 +2205,12 @@ route('PUT', '/api/admin/settings', async ({ req, res, user }) => {
   sendJson(res, 200, { ok: true, changed: true, settings: d.settings, institution: d.institution, changes });
 });
 
-/* ---- demo reset ---- */
+/* ---- workspace reset (admin only) ---- */
 
 route('POST', '/api/demo/reset', async ({ res, user }) => {
+  requireUser(user, ['admin']);
   resetDb();
-  audit('demo.reset', 'Demo data restored to the seeded state', actor(user));
+  audit('workspace.reset', 'Workspace cleared to clean initial state', actor(user));
   saveDb();
   // wait for the snapshot to land in Supabase before confirming (best-effort)
   try { await flushSync(); } catch (_) { /* local cache is already saved */ }
@@ -1649,9 +2238,16 @@ const MIME = {
 
 function serveStatic(req, res, urlPath) {
   let rel = urlPath;
-  if (rel === '/' || rel === '') rel = '/index.html';
+  if (rel === '/' || rel === '' || rel === '/index.html') {
+    res.writeHead(302, { Location: '/app/index.html' });
+    res.end();
+    return;
+  }
   if (rel === '/app' || rel === '/app/') {
-    res.writeHead(302, { Location: '/app/login.html' });
+    rel = '/app/index.html';
+  }
+  if (rel === '/app/login' || rel === '/app/login.html') {
+    res.writeHead(302, { Location: '/app/index.html' });
     res.end();
     return;
   }
@@ -1660,7 +2256,7 @@ function serveStatic(req, res, urlPath) {
     res.end();
     return;
   }
-  // pretty URL: /app/login → /app/login.html
+  // pretty URL: /app/dashboard → /app/dashboard.html
   if (/^\/app\/[a-z0-9-]+$/i.test(rel)) rel = `${rel}.html`;
 
   let decoded;
@@ -1754,13 +2350,13 @@ const server = http.createServer(async (req, res) => {
 
 ensureDirs();
 const boot = await initPersistence();
+ensureConfiguredAccounts();
 server.listen(PORT, HOST, () => {
   const d = getDb();
   const p = persistenceInfo();
   console.log('');
   console.log('  DIGITAL SMART ID — campus identity platform backend');
-  console.log(`  App       : http://localhost:${PORT}/app/login.html`);
-  console.log(`  Showcase  : http://localhost:${PORT}/`);
+  console.log(`  App       : http://localhost:${PORT}/ (redirects to /app/index.html)`);
   console.log(`  API       : http://localhost:${PORT}/api/health`);
   console.log(`  Storage   : ${path.relative(process.cwd(), DATA_DIR) || DATA_DIR} (local cache + uploads)`);
   console.log(`  Database  : ${p.mode}${p.projectRef ? ` · Supabase project ${p.projectRef}` : ''}${boot.source ? ` · ${boot.source}` : ''}`);

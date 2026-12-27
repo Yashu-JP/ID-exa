@@ -65,20 +65,35 @@
       const credit = e.type === 'credit';
       const when = DS.fmtDate(e.at, { day: '2-digit', month: 'short' });
       const receipt = credit && e.receiptId ? `<button type="button" class="link" data-receipt="${DS.esc(e.receiptId)}" style="font-size:10px;font-weight:700;margin-left:4px">Receipt</button>` : '';
+      const billFileBtn = !credit && e.billFile ? `<button type="button" class="link" data-bill-file="${DS.esc(e.id)}" style="font-size:10px;font-weight:700;margin-left:4px">View bill</button>` : '';
+      let badge = '';
+      if (!credit && e.billVerified) badge = `<span class="tag mint" style="font-size:9px;padding:1px 6px">${DS.icon('verified', 'sm fill')}Verified QR</span>`;
+      else if (!credit && e.billSource === 'upi') badge = `<span class="tag sky" style="font-size:9px;padding:1px 6px">${DS.icon('qr_code_2', 'sm')}UPI QR</span>`;
+      else if (!credit && e.billSource === 'upload') badge = `<span class="tag amber" style="font-size:9px;padding:1px 6px">${DS.icon('upload_file', 'sm')}Uploaded</span>`;
       return `
         <div class="entry-row">
           <span class="bubble ${credit ? 'mint' : 'rose'}"><span class="icon">${DS.esc(e.icon || (credit ? 'payments' : 'restaurant'))}</span></span>
           <div class="grow" style="min-width:0">
             <div class="entry-title">${DS.esc(e.title)}</div>
             ${e.detail ? `<div class="entry-sub">${DS.esc(e.detail)}</div>` : ''}
-            <div class="entry-bal">${DS.icon('schedule')}${when}${e.method ? ` · ${DS.esc(e.method)}` : ''}${e.ref ? ` · ${DS.esc(e.ref)}` : ''}${receipt}</div>
+            <div class="entry-bal">${DS.icon('schedule')}${when}${e.method ? ` · ${DS.esc(e.method)}` : ''}${e.ref ? ` · ${DS.esc(e.ref)}` : ''}${receipt}${billFileBtn}</div>
+            ${badge ? `<div class="bill-badge-row">${badge}</div>` : ''}
           </div>
           <div class="entry-amt ${credit ? 'credit' : 'debit'}">${credit ? '+' : '−'}${DS.fmtMoney(e.amount)}</div>
         </div>`;
     }).join('');
   }
 
-  $('entryList').addEventListener('click', (e) => {
+  $('entryList').addEventListener('click', async (e) => {
+    const fileBtn = e.target.closest('[data-bill-file]');
+    if (fileBtn) {
+      const id = fileBtn.dataset.billFile;
+      try {
+        const res = await DS.api(`/api/ledger/bills/${encodeURIComponent(id)}/download`, { method: 'POST', body: {} });
+        window.open(res.url, '_blank', 'noopener');
+      } catch (err) { DS.toast(err.message, 'danger'); }
+      return;
+    }
     const btn = e.target.closest('[data-receipt]');
     if (!btn) return;
     const r = ledger.receipts.find((x) => x.id === btn.dataset.receipt);
@@ -334,6 +349,350 @@
     });
   }
 
+  /* ------------------- verified bill QR scanner & upload ------------------- */
+  const BILL_CATS = ['Canteen', 'Library', 'Lab / Store', 'Transport', 'Hostel', 'Other'];
+  const todayIso = () => {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  function fileToBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result || '');
+        const idx = res.indexOf(',');
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      reader.onerror = () => reject(new Error('Could not read the selected file.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function openScanBillModal() {
+    let stream = null;
+    let scanTimer = null;
+    let detector = null;
+    let lastVerified = null;
+
+    const stopCamera = () => {
+      if (scanTimer) { clearInterval(scanTimer); scanTimer = null; }
+      if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+    };
+
+    const modal = DS.modal({
+      title: 'Scan bill QR',
+      subtitle: 'Compatible with Ed25519-signed campus bills & standard UPI QRs',
+      body: `
+        <div class="cam-wrap" id="billCamWrap">
+          <video id="billCamVideo" playsinline muted hidden></video>
+          <div class="cam-frame" id="billCamFrame" hidden></div>
+          <div class="cam-placeholder" id="billCamMsg">
+            ${DS.icon('qr_code_scanner', 'lg')}
+            <div style="margin-top:6px">Tap <b>Start camera</b> to scan a bill QR, scan from a saved photo, or paste the QR text below.</div>
+          </div>
+        </div>
+        <div class="inline-actions">
+          <button type="button" class="btn primary sm grow" id="startCamBtn">${DS.icon('videocam')}Start camera</button>
+          <label class="btn soft sm grow" style="cursor:pointer;justify-content:center">
+            ${DS.icon('image')}Scan from photo
+            <input type="file" id="scanPhotoInput" accept="image/*" hidden>
+          </label>
+        </div>
+        <div class="field" style="margin:0">
+          <label for="billQrText">QR token or UPI link</label>
+          <div class="inline-actions">
+            <input class="input grow" id="billQrText" type="text" placeholder="Paste signed bill QR or upi://pay?..." autocomplete="off" style="font-family:var(--font-mono);font-size:12px">
+            <button type="button" class="btn dark sm" id="verifyBillQrBtn">${DS.icon('verified_user')}Verify</button>
+          </div>
+        </div>
+        <div id="billVerifyResult" hidden></div>
+        <div class="row" style="justify-content:space-between;gap:8px">
+          <span class="hint">Need a test bill QR?</span>
+          <button type="button" class="link small" id="genTestBillQrBtn" style="font-weight:600">Generate verified sample QR</button>
+        </div>`,
+      footer: `<button type="button" class="btn ghost grow" data-close>Close</button>`,
+      onClose: stopCamera,
+      onOpen(sheet) {
+        const video = sheet.querySelector('#billCamVideo');
+        const frame = sheet.querySelector('#billCamFrame');
+        const camMsg = sheet.querySelector('#billCamMsg');
+        const startBtn = sheet.querySelector('#startCamBtn');
+        const photoInput = sheet.querySelector('#scanPhotoInput');
+        const qrInput = sheet.querySelector('#billQrText');
+        const verifyBtn = sheet.querySelector('#verifyBillQrBtn');
+        const resultHost = sheet.querySelector('#billVerifyResult');
+        const genBtn = sheet.querySelector('#genTestBillQrBtn');
+
+        function renderResult(res) {
+          resultHost.hidden = false;
+          if (!res.valid) {
+            lastVerified = null;
+            resultHost.innerHTML = `<div class="bill-verify-card bad">
+              <div class="row" style="gap:6px">${DS.icon('gpp_bad', 'fill')}<b>Verification failed</b></div>
+              <div class="small">${DS.esc(res.message)}</div>
+            </div>`;
+            return;
+          }
+          lastVerified = res;
+          const b = res.bill;
+          const cls = res.alreadyRecorded ? 'warn' : (res.verified ? 'ok' : 'warn');
+          const badge = res.verified
+            ? `<span class="tag mint">${DS.icon('verified', 'sm fill')}Ed25519 Verified</span>`
+            : `<span class="tag sky">${DS.icon('qr_code_2', 'sm')}UPI QR Parsed</span>`;
+          resultHost.innerHTML = `<div class="bill-verify-card ${cls}">
+            <div class="row" style="justify-content:space-between;gap:8px">
+              <b>${DS.esc(b.title)}</b>
+              ${badge}
+            </div>
+            <div class="small muted">${DS.esc(b.merchant || '')}${b.ref ? ` · Ref ${DS.esc(b.ref)}` : ''}</div>
+            <div style="font-size:22px;font-weight:800;letter-spacing:-0.02em">${b.amount > 0 ? DS.fmtMoney(b.amount) : '<input class="input" id="upiManualAmt" type="number" min="1" step="0.01" placeholder="Enter amount (₹)" style="max-width:160px">'}</div>
+            <div class="tiny muted">${DS.esc(res.message)}</div>
+            ${res.alreadyRecorded ? '' : `
+              <div class="field" style="margin:2px 0 0">
+                <label for="scanMethod" style="font-size:11px">Payment method (if paying now)</label>
+                <select class="select" id="scanMethod">
+                  ${METHODS.map((m) => `<option value="${DS.esc(m.id)}">${DS.esc(m.id)}</option>`).join('')}
+                </select>
+              </div>
+              <div class="inline-actions" style="margin-top:4px">
+                <button type="button" class="btn soft sm grow" id="addUnpaidBillBtn">${DS.icon('playlist_add')}Add to dues</button>
+                <button type="button" class="btn primary sm grow" id="payScannedBillBtn">${DS.icon('payments')}Pay &amp; record</button>
+              </div>`}
+          </div>`;
+
+          const addBtn = resultHost.querySelector('#addUnpaidBillBtn');
+          const payBtn = resultHost.querySelector('#payScannedBillBtn');
+          async function commit(status, btnEl) {
+            if (!lastVerified) return;
+            const manualAmt = resultHost.querySelector('#upiManualAmt');
+            const amt = manualAmt ? Number(manualAmt.value) : lastVerified.bill.amount;
+            if (!Number.isFinite(amt) || amt <= 0) { DS.toast('Enter a valid bill amount.', 'warn'); return; }
+            const method = resultHost.querySelector('#scanMethod')?.value || 'UPI';
+            DS.setBusy(btnEl, true);
+            try {
+              const saved = await DS.api('/api/ledger/bills', {
+                method: 'POST',
+                body: {
+                  qrToken: lastVerified.qrToken,
+                  title: lastVerified.bill.title,
+                  amount: amt,
+                  ref: lastVerified.bill.ref,
+                  merchant: lastVerified.bill.merchant,
+                  category: 'Canteen',
+                  date: todayIso(),
+                  status,
+                  method,
+                },
+              });
+              ledger = saved.ledger;
+              renderHero(); renderEntries(); renderReceipts();
+              await refreshBill();
+              stopCamera();
+              DS.closeModal();
+              DS.toast(status === 'paid' ? `Bill paid & receipt ${saved.receipt?.number || ''} saved` : 'Verified bill added to your monthly ledger', 'success', 'task_alt');
+            } catch (err) {
+              DS.setBusy(btnEl, false);
+              DS.toast(err.message, 'danger');
+            }
+          }
+          if (addBtn) addBtn.addEventListener('click', () => commit('unpaid', addBtn));
+          if (payBtn) payBtn.addEventListener('click', () => commit('paid', payBtn));
+        }
+
+        async function verifyText(raw) {
+          const text = String(raw || '').trim();
+          if (!text) { DS.toast('Paste or scan a QR code first.', 'warn'); return; }
+          qrInput.value = text;
+          DS.setBusy(verifyBtn, true);
+          try {
+            const res = await DS.api('/api/ledger/bill-qr/verify', { method: 'POST', body: { qrText: text } });
+            renderResult(res);
+          } catch (err) {
+            renderResult({ valid: false, message: err.message });
+          } finally { DS.setBusy(verifyBtn, false); }
+        }
+
+        verifyBtn.addEventListener('click', () => verifyText(qrInput.value));
+        qrInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); verifyText(qrInput.value); } });
+
+        startBtn.addEventListener('click', async () => {
+          if (stream) { stopCamera(); startBtn.innerHTML = `${DS.icon('videocam')}Start camera`; video.hidden = true; frame.hidden = true; camMsg.hidden = false; return; }
+          if (!navigator.mediaDevices?.getUserMedia) {
+            DS.toast('Camera API unavailable — paste the QR text or upload a photo instead.', 'warn'); return;
+          }
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+            video.srcObject = stream;
+            await video.play();
+            video.hidden = false; frame.hidden = false; camMsg.hidden = true;
+            startBtn.innerHTML = `${DS.icon('videocam_off')}Stop camera`;
+            if ('BarcodeDetector' in window) {
+              detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+              scanTimer = setInterval(async () => {
+                if (!video.videoWidth || !detector) return;
+                try {
+                  const codes = await detector.detect(video);
+                  if (codes.length && codes[0].rawValue) {
+                    stopCamera();
+                    video.hidden = true; frame.hidden = true; camMsg.hidden = false;
+                    startBtn.innerHTML = `${DS.icon('videocam')}Start camera`;
+                    verifyText(codes[0].rawValue);
+                  }
+                } catch (_) { /* keep scanning */ }
+              }, 350);
+            } else {
+              DS.toast('Camera open — live QR decoding is not supported in this browser. Use Scan from photo or paste text.', 'info');
+            }
+          } catch (err) {
+            DS.toast('Could not open camera — check browser permissions or paste QR text.', 'warn');
+          }
+        });
+
+        photoInput.addEventListener('change', async () => {
+          const file = photoInput.files?.[0];
+          if (!file) return;
+          if (!('BarcodeDetector' in window)) {
+            DS.toast('Automatic photo QR decoding requires Chrome/Edge. Paste the QR text or use Upload bill.', 'info');
+            photoInput.value = '';
+            return;
+          }
+          try {
+            const bmp = await createImageBitmap(file);
+            const det = new window.BarcodeDetector({ formats: ['qr_code'] });
+            const codes = await det.detect(bmp);
+            if (!codes.length || !codes[0].rawValue) { DS.toast('No QR code detected in that image.', 'warn'); }
+            else verifyText(codes[0].rawValue);
+          } catch (_) { DS.toast('Could not read QR code from that image.', 'danger'); }
+          photoInput.value = '';
+        });
+
+        genBtn.addEventListener('click', async () => {
+          DS.setBusy(genBtn, true);
+          try {
+            const res = await DS.api('/api/ledger/bill-qr', {
+              method: 'POST',
+              body: { title: 'Canteen Lunch & Coffee', amount: 85, merchant: 'Campus Canteen Counter 1' },
+            });
+            DS.toast(`Issued signed bill QR · ${res.bill.billId}`, 'info', 'qr_code_2');
+            await verifyText(res.token);
+          } catch (err) { DS.toast(err.message, 'danger'); }
+          finally { DS.setBusy(genBtn, false); }
+        });
+      },
+    });
+    return modal;
+  }
+
+  function openUploadBillModal() {
+    let selectedFile = null;
+    DS.modal({
+      title: 'Upload a bill',
+      subtitle: 'Log today\'s or this month\'s bill directly into your Cafe Ledger',
+      body: `
+        <form id="uploadBillForm" style="display:flex;flex-direction:column;gap:10px" novalidate>
+          <div class="field" style="margin:0">
+            <label for="ubTitle">Bill title</label>
+            <input class="input" id="ubTitle" type="text" maxlength="80" placeholder="e.g. Evening Snacks, Library Fine" required>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:9px">
+            <div class="field" style="margin:0">
+              <label for="ubAmount">Amount (₹)</label>
+              <input class="input" id="ubAmount" type="number" min="1" max="100000" step="0.01" inputmode="decimal" placeholder="0.00" required>
+            </div>
+            <div class="field" style="margin:0">
+              <label for="ubDate">Bill date</label>
+              <input class="input" id="ubDate" type="date" value="${todayIso()}">
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:9px">
+            <div class="field" style="margin:0">
+              <label for="ubCategory">Category</label>
+              <select class="select" id="ubCategory">${BILL_CATS.map((c) => `<option>${c}</option>`).join('')}</select>
+            </div>
+            <div class="field" style="margin:0">
+              <label for="ubStatus">Payment status</label>
+              <select class="select" id="ubStatus">
+                <option value="unpaid">Unpaid (add to dues)</option>
+                <option value="paid">Already paid (log receipt)</option>
+              </select>
+            </div>
+          </div>
+          <div class="field" id="ubMethodWrap" style="margin:0" hidden>
+            <label for="ubMethod">Payment method</label>
+            <select class="select" id="ubMethod">${METHODS.map((m) => `<option value="${DS.esc(m.id)}">${DS.esc(m.id)}</option>`).join('')}</select>
+          </div>
+          <div class="field" style="margin:0">
+            <label for="ubNote">Note <span class="muted" style="font-weight:400">(optional)</span></label>
+            <input class="input" id="ubNote" type="text" maxlength="140" placeholder="Counter number, receipt note…">
+          </div>
+          <label class="bill-drop" for="ubFile">
+            <span class="bubble rose sm"><span class="icon">attach_file</span></span>
+            <span class="grow" id="ubFileLabel">Attach bill photo or PDF <span class="muted">(optional · ≤ 6 MB)</span></span>
+            <input type="file" id="ubFile" accept=".pdf,.png,.jpg,.jpeg" hidden>
+          </label>
+          <div class="modal-error" id="ubError" hidden></div>
+        </form>`,
+      footer: `<button type="button" class="btn ghost" data-close>Cancel</button><button type="button" class="btn primary grow" id="ubSaveBtn">${DS.icon('upload_file')}Save to ledger</button>`,
+      onOpen(sheet) {
+        const statusSel = sheet.querySelector('#ubStatus');
+        const methodWrap = sheet.querySelector('#ubMethodWrap');
+        const fileInput = sheet.querySelector('#ubFile');
+        const fileLabel = sheet.querySelector('#ubFileLabel');
+        const errEl = sheet.querySelector('#ubError');
+        const saveBtn = sheet.querySelector('#ubSaveBtn');
+
+        statusSel.addEventListener('change', () => { methodWrap.hidden = statusSel.value !== 'paid'; });
+        fileInput.addEventListener('change', () => {
+          const f = fileInput.files?.[0];
+          selectedFile = f || null;
+          fileLabel.textContent = f ? `${f.name} (${Math.round(f.size / 1024)} KB)` : 'Attach bill photo or PDF (optional · ≤ 6 MB)';
+        });
+
+        saveBtn.addEventListener('click', async () => {
+          errEl.hidden = true;
+          const title = sheet.querySelector('#ubTitle').value.trim();
+          const amount = Number(sheet.querySelector('#ubAmount').value);
+          if (title.length < 2) { errEl.hidden = false; errEl.textContent = 'Enter a bill title (at least 2 characters).'; return; }
+          if (!Number.isFinite(amount) || amount <= 0) { errEl.hidden = false; errEl.textContent = 'Enter a valid amount greater than zero.'; return; }
+          DS.setBusy(saveBtn, true);
+          try {
+            let filePayload = null;
+            if (selectedFile) {
+              if (selectedFile.size > 6 * 1024 * 1024) throw new Error('Bill file must be 6 MB or smaller.');
+              filePayload = { name: selectedFile.name, dataBase64: await fileToBase64(selectedFile) };
+            }
+            const res = await DS.api('/api/ledger/bills', {
+              method: 'POST',
+              body: {
+                title,
+                amount,
+                date: sheet.querySelector('#ubDate').value || todayIso(),
+                category: sheet.querySelector('#ubCategory').value,
+                status: statusSel.value,
+                method: sheet.querySelector('#ubMethod').value,
+                note: sheet.querySelector('#ubNote').value.trim(),
+                file: filePayload,
+              },
+            });
+            ledger = res.ledger;
+            renderHero(); renderEntries(); renderReceipts();
+            await refreshBill();
+            DS.closeModal();
+            DS.toast(statusSel.value === 'paid' ? `Bill saved & receipt ${res.receipt?.number || ''} issued` : 'Bill uploaded to your monthly ledger', 'success', 'task_alt');
+          } catch (err) {
+            DS.setBusy(saveBtn, false);
+            errEl.hidden = false;
+            errEl.textContent = err.message || 'Could not save bill.';
+          }
+        });
+      },
+    });
+  }
+
   /* -------------------------------- boot --------------------------------- */
   async function refreshBill() {
     try { bill = await DS.api('/api/ledger/me/bill'); renderStatementBox(); }
@@ -353,6 +712,8 @@
   }
 
   $('previewBillBtn').addEventListener('click', openBillModal);
+  if ($('scanBillBtn')) $('scanBillBtn').addEventListener('click', openScanBillModal);
+  if ($('uploadBillBtn')) $('uploadBillBtn').addEventListener('click', openUploadBillModal);
   $('downloadBillBtn').addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     DS.setBusy(btn, true);

@@ -117,3 +117,71 @@ export function verifyToken(keys, token, nowSec = Math.floor(Date.now() / 1000))
 
   return { ok: true, signatureValid: true, expired: false, reason: null, header, payload };
 }
+
+/**
+ * Issue an Ed25519-signed campus bill QR token for ledger accounting.
+ */
+export function signBillToken(keys, {
+  billId, title, amount, merchant = 'Campus Canteen', ref = '', cycleKey = '', ttlSec = 24 * 3600,
+  nowSec = Math.floor(Date.now() / 1000),
+} = {}) {
+  const header = { alg: 'EdDSA', typ: 'DSID-BILL', kid: keys.kid };
+  const jti = `b_${crypto.randomBytes(10).toString('base64url')}`;
+  const iat = nowSec;
+  const exp = nowSec + Math.max(60, Number(ttlSec) || 86400);
+  const payload = {
+    v: 1,
+    iss: 'digital-smart-id.local',
+    kind: 'bill',
+    jti,
+    billId: String(billId || jti),
+    title: String(title || 'Campus Bill').slice(0, 80),
+    amount: Math.round((Number(amount) || 0) * 100) / 100,
+    merchant: String(merchant || 'Campus Canteen').slice(0, 60),
+    ref: String(ref || '').slice(0, 40),
+    cycleKey: String(cycleKey || '').slice(0, 12),
+    iat,
+    exp,
+    nonce: crypto.randomBytes(6).toString('base64url'),
+  };
+  const signingInput = `${b64url(JSON.stringify(header))}.${b64url(JSON.stringify(payload))}`;
+  const signature = crypto.sign(null, Buffer.from(signingInput), keys.privateKeyPem);
+  const token = `${signingInput}.${signature.toString('base64url')}`;
+  return { token, header, payload, jti, issuedAt: iat * 1000, expiresAt: exp * 1000 };
+}
+
+/**
+ * Cryptographically verify an Ed25519-signed campus bill QR token.
+ */
+export function verifyBillToken(keys, token, nowSec = Math.floor(Date.now() / 1000)) {
+  const fail = (reason, extra = {}) => ({ ok: false, signatureValid: false, expired: false, reason, ...extra });
+  if (typeof token !== 'string' || token.length > 4096) return fail('MALFORMED');
+  const parts = token.trim().split('.');
+  if (parts.length !== 3) return fail('MALFORMED');
+  let header;
+  let payload;
+  try {
+    header = JSON.parse(fromB64url(parts[0]).toString('utf8'));
+    payload = JSON.parse(fromB64url(parts[1]).toString('utf8'));
+  } catch (_) {
+    return fail('MALFORMED');
+  }
+  if (!header || !payload || typeof header !== 'object' || typeof payload !== 'object') return fail('MALFORMED');
+  if (header.typ !== 'DSID-BILL' || payload.kind !== 'bill') return fail('NOT_A_BILL', { header, payload });
+  if (header.alg !== 'EdDSA') return fail('UNSUPPORTED_ALG', { header, payload });
+  if (header.kid !== keys.kid) return fail('UNKNOWN_KEY', { header, payload });
+  let signatureOk = false;
+  try {
+    const sig = fromB64url(parts[2]);
+    signatureOk = sig.length === 64 && crypto.verify(null, Buffer.from(`${parts[0]}.${parts[1]}`), keys.publicKeyPem, sig);
+  } catch (_) {
+    signatureOk = false;
+  }
+  if (!signatureOk) return fail('BAD_SIGNATURE', { header, payload });
+  const exp = Number(payload.exp);
+  if (!Number.isFinite(exp) || !payload.jti) return fail('MALFORMED', { header, payload });
+  if (exp <= nowSec) return { ok: false, signatureValid: true, expired: true, reason: 'EXPIRED', header, payload };
+  const amount = Number(payload.amount);
+  if (!Number.isFinite(amount) || amount <= 0) return fail('INVALID_AMOUNT', { header, payload });
+  return { ok: true, signatureValid: true, expired: false, reason: null, header, payload, sigPreview: `${parts[2].slice(0, 12)}…${parts[2].slice(-8)}` };
+}

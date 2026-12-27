@@ -19,7 +19,7 @@ npm start                # → http://localhost:4173
 node server/server.mjs
 ```
 
-Open **http://localhost:4173** for the showcase console, or **http://localhost:4173/app/login.html** for the mobile web app.
+Open **http://localhost:4173** — it opens the **Sign in / Sign up** page (`/app/login.html`) directly.
 
 ### Environment variables
 

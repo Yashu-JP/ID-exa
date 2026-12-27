@@ -100,7 +100,7 @@
     try { res = await fetch(path, init); }
     catch (_) { throw Object.assign(new Error('Cannot reach the local server. Is it running on port 4173?'), { code: 'NETWORK' }); }
     if (res.status === 401 && !allow401) {
-      location.replace('/app/login.html');
+      location.replace('/app/index.html');
       throw Object.assign(new Error('Your session has expired. Redirecting to sign in…'), { code: 'UNAUTHENTICATED', status: 401 });
     }
     const ct = res.headers.get('content-type') || '';
@@ -258,11 +258,7 @@
             <button type="button" data-theme-choice="midnight">${DS.icon('dark_mode')}Midnight</button>
           </div>
         </div>
-        <div class="grid-2">
-          <button type="button" class="btn outline sm" id="acctVerifyBtn">${DS.icon('qr_code_scanner')}Public verifier</button>
-          <a class="btn outline sm" href="/" target="_blank" rel="noopener">${DS.icon('deployed_code')}Showcase console</a>
-        </div>
-        <button type="button" class="btn ghost sm" id="acctResetBtn">${DS.icon('restart_alt')}Reset demo data to seed</button>
+        <button type="button" class="btn outline sm block" id="acctVerifyBtn">${DS.icon('qr_code_scanner')}Public verifier</button>
       `,
       footer: `<button type="button" class="btn ghost grow" data-close>Close</button><button type="button" class="btn danger grow" id="acctLogoutBtn">${DS.icon('logout')}Sign out</button>`,
       onOpen: (m) => {
@@ -270,18 +266,9 @@
         DS.onTheme(syncSeg);
         m.querySelectorAll('[data-theme-choice]').forEach((b) => b.addEventListener('click', () => { DS.applyTheme(b.dataset.themeChoice); syncSeg(); }));
         m.querySelector('#acctVerifyBtn').addEventListener('click', () => window.open('/app/verify.html', '_blank', 'noopener'));
-        m.querySelector('#acctResetBtn').addEventListener('click', async () => {
-          const yes = await DS.confirm({ title: 'Reset demo data?', message: 'Uploaded files, payments, attendance edits, notices and audit history return to the seeded state. You stay signed in.', confirmLabel: 'Reset demo', icon: 'restart_alt' });
-          if (!yes) return;
-          try {
-            await DS.api('/api/demo/reset', { method: 'POST', body: {} });
-            DS.toast('Demo data restored — reloading…', 'success', 'restart_alt');
-            setTimeout(() => location.reload(), 800);
-          } catch (err) { DS.toast(err.message, 'danger'); }
-        });
         m.querySelector('#acctLogoutBtn').addEventListener('click', async () => {
           try { await DS.api('/api/auth/logout', { method: 'POST', body: {} }); } catch (_) { /* ignore */ }
-          location.replace('/app/login.html');
+          location.replace('/app/index.html');
         });
       },
     });
@@ -435,12 +422,12 @@
   DS.requireSession = async function (allowedRoles = null) {
     const user = await DS.session();
     if (!user) {
-      location.replace('/app/login.html');
+      location.replace('/app/index.html');
       return new Promise(() => {});
     }
     if (Array.isArray(allowedRoles) && !allowedRoles.includes(user.role)) {
       DS.toast('Your role cannot open that screen — taking you home.', 'warn', 'lock');
-      setTimeout(() => location.replace(user.home || '/app/login.html'), 1000);
+      setTimeout(() => location.replace(user.home || '/app/index.html'), 1000);
       return new Promise(() => {});
     }
     return user;

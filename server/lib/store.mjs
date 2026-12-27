@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import './env.mjs';
 import { createKeyMaterial } from './credential.mjs';
 import { makeSimplePdf } from './pdf.mjs';
 import {
@@ -29,7 +30,7 @@ export const MIN = 60 * 1000;
 export const HOUR = 60 * MIN;
 export const DAY = 24 * HOUR;
 
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 let db = null;
 
 /* ----------------------------- helpers ----------------------------- */
@@ -319,6 +320,20 @@ function seedAuditHistory(now) {
   return { audit: chained.reverse(), auditHead: prev };
 }
 
+function buildEmptyTimetable() {
+  return {
+    days: [
+      { id: 'mon', label: 'Monday', short: 'Mon' },
+      { id: 'tue', label: 'Tuesday', short: 'Tue' },
+      { id: 'wed', label: 'Wednesday', short: 'Wed' },
+      { id: 'thu', label: 'Thursday', short: 'Thu' },
+      { id: 'fri', label: 'Friday', short: 'Fri' },
+      { id: 'sat', label: 'Saturday', short: 'Sat' },
+    ],
+    slots: [],
+  };
+}
+
 function buildSeed() {
   const now = Date.now();
   const keys = createKeyMaterial();
@@ -326,36 +341,22 @@ function buildSeed() {
     apaarKey: crypto.randomBytes(32).toString('hex'),
     docUrlKey: crypto.randomBytes(32).toString('hex'),
   };
-  const cohort = buildCohort(now);
   const cycle = currentCycle(now);
-  const auditSeed = seedAuditHistory(now);
 
-  const ledgerEntries = [
-    {
-      id: 'led_0001', type: 'debit', title: 'Canteen — Executive Thali', detail: 'Lunch · Counter 2',
-      amount: 120, at: now - 3 * DAY - 2 * HOUR, method: null, icon: 'lunch_dining',
-    },
-    {
-      id: 'led_0002', type: 'debit', title: 'Cold Coffee & Veg Sandwich', detail: 'Snacks · Counter 1',
-      amount: 60, at: now - 1 * DAY - 4 * HOUR, method: null, icon: 'local_cafe',
-    },
-    {
-      id: 'led_0003', type: 'credit', title: 'UPI Payment', detail: 'Auto-allocated to oldest dues',
-      amount: 150, at: now - 1 * DAY - 1 * HOUR, method: 'UPI', ref: 'UPI/8842/PAY', icon: 'payments',
-      receiptId: 'rcpt_seed_1',
-    },
-    {
-      id: 'led_0004', type: 'debit', title: 'Evening Snacks — Samosa & Chai', detail: 'Snacks · Counter 1',
-      amount: 40, at: now - 3 * HOUR, method: null, icon: 'bakery_dining',
-    },
-  ];
+  const adminEmail = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+  const adminPassword = String(process.env.ADMIN_PASSWORD || '');
+  const adminName = String(process.env.ADMIN_NAME || 'Administrator').trim() || 'Administrator';
+  const adminIdentifiers = adminEmail ? [adminEmail, 'admin'] : ['admin'];
+  if (!adminEmail || !adminPassword) {
+    throw new Error('Missing ADMIN_EMAIL or ADMIN_PASSWORD in .env (copy .env.example to .env and configure them).');
+  }
 
   return {
     meta: {
       version: DB_VERSION,
       createdAt: now,
       seededAt: now,
-      demo: true,
+      demo: false,
       app: 'DIGITAL SMART ID',
     },
     keys,
@@ -363,148 +364,76 @@ function buildSeed() {
     sessions: {},
     users: [
       {
-        id: 'u_student', role: 'student', name: 'Aarav Sharma', title: 'Student · CSE, Third Year',
-        identifiers: ['dhanush.be01@gmail.com', 'ait22cs042'],
-        password: hashPassword('dhanush@123456'), core: true,
-      },
-      {
-        id: 'u_faculty', role: 'faculty', name: 'Dr. R. Iyer', title: 'Associate Professor · CSE',
-        identifiers: ['r.iyer@aurora.edu.in', 'faculty'],
-        password: hashPassword('faculty123'), core: true,
-      },
-      {
-        id: 'u_canteen', role: 'canteen', name: 'Mr. S. Pawar', title: 'Canteen Supervisor · Counter 1',
-        identifiers: ['canteen@aurora.edu.in', 'canteen'],
-        password: hashPassword('canteen123'), core: true,
-      },
-      {
-        id: 'u_admin', role: 'admin', name: 'Dr. Meera Nair', title: 'Registrar & System Administrator',
-        identifiers: ['admin@aurora.edu.in', 'admin'],
-        password: hashPassword('admin123'), core: true,
+        id: 'u_admin', role: 'admin', name: adminName, title: 'System Administrator',
+        identifiers: adminIdentifiers,
+        password: hashPassword(adminPassword), core: true,
       },
     ],
     institution: {
-      name: 'Aurora Institute of Technology',
-      short: 'AIT',
-      city: 'Pune, Maharashtra',
-      motto: 'Lumen · Scientia · Integritas',
+      name: 'Your Institution',
+      short: 'CAMPUS',
+      city: '',
+      motto: '',
     },
     settings: {
       minAttendancePercent: 75,
       academicYear: '2026–27',
-      currentSemester: 'Semester V',
+      currentSemester: 'Semester I',
       qrTtlSeconds: 120,
       digilocker: { enabled: false, clientId: '', mode: 'simulated-consent' },
-      payments: { mode: 'simulated', gateway: 'Campus Wallet (demo)' },
+      payments: { mode: 'simulated', gateway: 'Campus Wallet' },
     },
     student: {
       id: 'stu_001',
-      user_id: 'u_student',
-      name: 'Aarav Sharma',
-      roll_number: 'AIT22CS042',
-      year: 'Third Year',
-      semester: 'Semester V',
-      department_code: 'CSE',
-      department_name: 'Computer Science & Engineering',
-      degree: 'B.Tech',
-      institution: 'Aurora Institute of Technology',
-      email: 'dhanush.be01@gmail.com',
-      phone: '+91 98765 43210',
+      placeholder: true,
+      user_id: null,
+      name: 'Unassigned',
+      roll_number: 'UNASSIGNED',
+      year: '',
+      semester: 'Semester I',
+      department_code: '',
+      department_name: '',
+      degree: '',
+      institution: 'Your Institution',
+      email: '',
+      phone: '',
       photo: null,
-      blood_group: 'O+',
-      valid_till: '31 May 2027',
-      issued_on: '01 Aug 2023',
-      mentor: 'Dr. R. Iyer',
+      blood_group: '',
+      valid_till: '',
+      issued_on: '',
+      mentor: '',
       apaar: {
         linked: false,
-        enc: encryptSecret('1234-5678-9012', secrets.apaarKey),
+        enc: null,
         lastSyncedAt: null,
         provider: null,
       },
     },
     attendance: {
-      degree: 'B.Tech',
-      semester: 'Semester V',
-      syncedAt: now - 2 * DAY,
-      syncedFrom: ['Semester V Marksheet.pdf'],
-      subjects: [
-        { id: 'sub_cs501', code: 'CS501', name: 'Theory of Computation', faculty: 'Dr. R. Iyer', credits: 4, attended: 16, held: 22 },
-        { id: 'sub_cs502', code: 'CS502', name: 'Database Management Systems', faculty: 'Prof. S. Kulkarni', credits: 4, attended: 21, held: 24 },
-        { id: 'sub_cs503', code: 'CS503', name: 'Computer Networks', faculty: 'Dr. A. Deshmukh', credits: 4, attended: 17, held: 23 },
-        { id: 'sub_cs504', code: 'CS504', name: 'Operating Systems', faculty: 'Prof. N. Joshi', credits: 4, attended: 19, held: 22 },
-        { id: 'sub_cs505', code: 'CS505', name: 'Software Engineering Lab', faculty: 'Ms. P. Rao', credits: 2, attended: 14, held: 16 },
-      ],
+      degree: '',
+      semester: 'Semester I',
+      syncedAt: null,
+      syncedFrom: [],
+      subjects: [],
     },
-    timetable: buildTimetable(),
-    documents: [
-      {
-        id: 'doc_seed_photo', name: 'Passport Photograph.jpg', category: 'passport_photo',
-        size: 184320, mime: 'image/jpeg', uploadedAt: now - 9 * DAY, status: 'verified',
-        source: 'seed', storedName: null,
-      },
-      {
-        id: 'doc_seed_marksheet', name: 'Semester V Marksheet.pdf', category: 'marksheet_tc',
-        size: 642112, mime: 'application/pdf', uploadedAt: now - 6 * DAY, status: 'verified',
-        source: 'seed', storedName: null,
-      },
-      {
-        id: 'doc_seed_receipt', name: 'Admission Fee Receipt.pdf', category: 'admission_receipt',
-        size: 238400, mime: 'application/pdf', uploadedAt: now - 2 * DAY, status: 'verified',
-        source: 'seed', storedName: null,
-      },
-    ],
+    timetable: buildEmptyTimetable(),
+    documents: [],
     ledger: {
       cycle,
-      entries: ledgerEntries,
-      receipts: [
-        {
-          id: 'rcpt_seed_1', number: 'RCPT-0042', kind: 'payment', amount: 150, method: 'UPI',
-          at: now - 1 * DAY - 1 * HOUR, ref: 'UPI/8842/PAY', note: 'Auto-allocated to oldest dues',
-          balanceAfter: 70, cycleLabel: cycle.label, studentName: 'Aarav Sharma', studentRoll: 'AIT22CS042',
-        },
-      ],
+      entries: [],
+      receipts: [],
     },
     canteen: {
-      items: [
-        { id: 'item_01', name: 'Masala Dosa', price: 70, category: 'Meals', icon: 'lunch_dining', available: true },
-        { id: 'item_02', name: 'Veg Executive Thali', price: 120, category: 'Meals', icon: 'restaurant', available: true },
-        { id: 'item_03', name: 'Cold Coffee', price: 55, category: 'Beverages', icon: 'local_cafe', available: true },
-        { id: 'item_04', name: 'Masala Chai', price: 15, category: 'Beverages', icon: 'coffee', available: true },
-        { id: 'item_05', name: 'Veg Grilled Sandwich', price: 45, category: 'Snacks', icon: 'lunch_dining', available: true },
-        { id: 'item_06', name: 'Samosa (2 pc)', price: 20, category: 'Snacks', icon: 'bakery_dining', available: true },
-        { id: 'item_07', name: 'Chocolate Muffin', price: 35, category: 'Snacks', icon: 'bakery_dining', available: true },
-      ],
+      items: [],
     },
     notices: [],
-    notifications: [
-      {
-        id: 'ntf_seed_1', title: 'Low attendance alert', body: 'Theory of Computation is at 72.7% — attend the next 2 classes to cross the 75% threshold.',
-        tone: 'warn', icon: 'warning', kind: 'attendance', at: now - 5 * HOUR, read: false,
-      },
-      {
-        id: 'ntf_seed_2', title: 'Payment allocated', body: '₹150.00 UPI payment was allocated to your cafe dues.',
-        tone: 'info', icon: 'payments', kind: 'ledger', at: now - 1 * DAY - 1 * HOUR, read: true,
-      },
-      {
-        id: 'ntf_seed_3', title: 'Document verified', body: 'Semester V Marksheet.pdf was verified and linked to your credential.',
-        tone: 'info', icon: 'folder_managed', kind: 'vault', at: now - 6 * DAY, read: true,
-      },
-      {
-        id: 'ntf_seed_4', title: 'Digital ID active', body: 'Your Ed25519-signed credential is ready. Tap the QR to refresh it any time.',
-        tone: 'success', icon: 'id_card', kind: 'id', at: now - 9 * DAY, read: true,
-      },
-    ],
-    activity: [
-      { id: 'act_seed_1', type: 'ledger', text: 'Canteen purchase · ₹40.00', page: 'ledger', at: now - 3 * HOUR },
-      { id: 'act_seed_2', type: 'ledger', text: 'UPI payment of ₹150.00 allocated', page: 'ledger', at: now - 1 * DAY - 1 * HOUR },
-      { id: 'act_seed_3', type: 'vault', text: 'Uploaded Admission Fee Receipt.pdf', page: 'vault', at: now - 2 * DAY },
-      { id: 'act_seed_4', type: 'attendance', text: 'Attendance marked · Operating Systems (Present)', page: 'attendance', at: now - 2 * DAY - 3 * HOUR },
-    ],
-    audit: auditSeed.audit,
-    auditHead: auditSeed.auditHead,
+    notifications: [],
+    activity: [],
+    audit: [],
+    auditHead: 'GENESIS',
     credentials: {},
-    cohort,
-    sequence: { audit: 2000, receipt: 42, document: 100, item: 20, student: 1000, subject: 500 },
+    cohort: [],
+    sequence: { audit: 1, receipt: 1, document: 1, item: 1, student: 1, subject: 1 },
   };
 }
 
@@ -579,6 +508,110 @@ export async function persistNow() {
   saveDb();
   return flushSync();
 }
+
+function buildStudentUserFromEnv() {
+  const email = String(process.env.STUDENT_EMAIL || '').trim().toLowerCase();
+  const password = String(process.env.STUDENT_PASSWORD || '');
+  const name = String(process.env.STUDENT_NAME || 'Student').trim() || 'Student';
+  if (!email || !password) return null;
+  return { email, password, name };
+}
+
+/**
+ * Idempotently ensure the configured student account from .env exists
+ * without overwriting any existing admin/student records.
+ */
+export function ensureConfiguredAccounts() {
+  const d = getDb();
+  let changed = false;
+
+  // Deduplicate any duplicate user IDs (preserves all accounts safely)
+  const seenIds = new Set();
+  for (const user of d.users) {
+    if (seenIds.has(user.id)) {
+      const oldId = user.id;
+      user.id = slugId('u');
+      if (d.student && d.student.user_id === oldId && d.student.email && (user.identifiers || []).includes(d.student.email.toLowerCase())) {
+        d.student.user_id = user.id;
+      }
+      changed = true;
+    }
+    seenIds.add(user.id);
+  }
+
+  const stuCfg = buildStudentUserFromEnv();
+  if (stuCfg) {
+    let u = d.users.find((x) => (x.identifiers || []).some((id) => id.toLowerCase() === stuCfg.email));
+    if (!u) {
+      const roll = d.student && !d.student.placeholder && d.student.roll_number ? d.student.roll_number : 'STU001';
+      const newId = d.users.some((x) => x.id === 'u_student') ? slugId('u') : 'u_student';
+      u = {
+        id: newId,
+        role: 'student',
+        name: stuCfg.name,
+        title: `Student · ${d.institution.name || 'Campus'}`,
+        identifiers: [stuCfg.email, roll.toLowerCase()],
+        password: hashPassword(stuCfg.password),
+        emailVerified: true,
+        core: true,
+      };
+      d.users.push(u);
+      changed = true;
+    } else if (u.emailVerified === undefined) {
+      u.emailVerified = true;
+      changed = true;
+    }
+    if (!d.student || d.student.placeholder) {
+      d.student = {
+        id: 'stu_001',
+        placeholder: false,
+        user_id: u.id,
+        name: u.name,
+        roll_number: 'STU001',
+        year: 'First Year',
+        semester: d.settings.currentSemester || 'Semester I',
+        department_code: 'CSE',
+        department_name: 'Computer Science & Engineering',
+        degree: 'B.Tech',
+        institution: d.institution.name || 'Your Institution',
+        email: stuCfg.email,
+        phone: '',
+        photo: null,
+        blood_group: '',
+        valid_till: '31 May 2028',
+        issued_on: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+        mentor: '',
+        apaar: {
+          linked: false,
+          enc: null,
+          lastSyncedAt: null,
+          provider: null,
+        },
+      };
+      changed = true;
+    }
+  }
+  if (changed) saveDb();
+  return changed;
+}
+
+export function hashVerificationCode(code, salt = crypto.randomBytes(12).toString('hex')) {
+  const hash = crypto.createHash('sha256').update(`${salt}:${String(code).trim()}`).digest('hex');
+  return { salt, hash };
+}
+
+export function verifyVerificationCode(code, record) {
+  if (!record || !record.hash || !record.salt) return false;
+  const candidate = Buffer.from(crypto.createHash('sha256').update(`${record.salt}:${String(code).trim()}`).digest('hex'), 'hex');
+  const expected = Buffer.from(record.hash, 'hex');
+  return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected);
+}
+
+export function emptyTimetable() {
+  return buildEmptyTimetable();
+}
+
+export function initPersistenceSyncHook() { /* no-op placeholder */ }
 
 export function loadDb() {
   ensureDirs();
@@ -702,20 +735,37 @@ export function cohortBalance(st) {
 export function totalCanteenDues() {
   const d = getDb();
   const cohortDues = d.cohort.reduce((s, st) => s + cohortBalance(st), 0);
-  return round2(cohortDues + liveBalance());
+  const live = d.student && !d.student.placeholder ? liveBalance() : 0;
+  return round2(cohortDues + live);
 }
 
 export function belowThresholdCount() {
   const d = getDb();
   const T = d.settings.minAttendancePercent;
-  const livePct = overall(d.attendance.subjects, T).pct;
-  return d.cohort.filter((s) => s.attendancePct < T).length + (livePct < T ? 1 : 0);
+  const hasLive = d.student && !d.student.placeholder && d.attendance.subjects.length > 0;
+  const livePct = hasLive ? overall(d.attendance.subjects, T).pct : 100;
+  return d.cohort.filter((s) => s.attendancePct < T).length + (hasLive && livePct < T ? 1 : 0);
 }
 
 export function listStudents() {
   const d = getDb();
   const live = d.student;
   const T = d.settings.minAttendancePercent;
+  const cohortRows = d.cohort.map((s) => ({
+    id: s.id,
+    kind: 'cohort',
+    name: s.name,
+    roll: s.roll,
+    deptCode: s.deptCode,
+    deptName: s.deptName,
+    year: s.year,
+    email: s.email,
+    attendancePct: s.attendancePct,
+    dues: cohortBalance(s),
+    belowThreshold: s.attendancePct < T,
+    ledgerBalance: cohortBalance(s),
+  }));
+  if (!live || live.placeholder) return cohortRows;
   const liveAtt = overall(d.attendance.subjects, T);
   const liveRow = {
     id: live.id,
@@ -731,20 +781,6 @@ export function listStudents() {
     belowThreshold: liveAtt.pct < T,
     ledgerBalance: Math.max(0, liveBalance()),
   };
-  const cohortRows = d.cohort.map((s) => ({
-    id: s.id,
-    kind: 'cohort',
-    name: s.name,
-    roll: s.roll,
-    deptCode: s.deptCode,
-    deptName: s.deptName,
-    year: s.year,
-    email: s.email,
-    attendancePct: s.attendancePct,
-    dues: cohortBalance(s),
-    belowThreshold: s.attendancePct < T,
-    ledgerBalance: cohortBalance(s),
-  }));
   return [liveRow, ...cohortRows];
 }
 

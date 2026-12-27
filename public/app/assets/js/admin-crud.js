@@ -68,7 +68,9 @@
     $('stuCount').innerHTML = `<span>${filtered.length} of ${DS.fmtNum(students.length)} students${q ? ` matching “${DS.esc(stuQuery)}”` : ''}</span><span class="tag">${DS.icon('rule', 'sm')}Threshold ${T}%</span>`;
     const host = $('stuList');
     if (!filtered.length) {
-      host.innerHTML = DS.emptyState({ icon: 'person_search', tone: 'indigo', title: 'No students match', text: 'Try another name, roll number or clear the filter chips.' });
+      host.innerHTML = !students.length
+        ? DS.emptyState({ icon: 'person_add', tone: 'indigo', title: 'No students yet', text: 'Click Add above to register your first student.' })
+        : DS.emptyState({ icon: 'person_search', tone: 'indigo', title: 'No students match', text: 'Try another name, roll number or clear the filter chips.' });
       return;
     }
     host.innerHTML = filtered.map((s) => {
@@ -430,11 +432,13 @@
           </div>
         </div>`).join('');
     }
-    // quick sale select
+    // quick sale select (optional)
     const sel = $('qsItem');
-    const prev = sel.value;
-    sel.innerHTML = items.map((it) => `<option value="${DS.esc(it.id)}" ${it.available ? '' : 'disabled'}>${DS.esc(it.name)} · ${DS.fmtMoney(it.price)}${it.available ? '' : ' (unavailable)'}</option>`).join('');
-    if (prev && items.some((it) => it.id === prev && it.available)) sel.value = prev;
+    if (sel) {
+      const prev = sel.value;
+      sel.innerHTML = items.map((it) => `<option value="${DS.esc(it.id)}" ${it.available ? '' : 'disabled'}>${DS.esc(it.name)} · ${DS.fmtMoney(it.price)}${it.available ? '' : ' (unavailable)'}</option>`).join('');
+      if (prev && items.some((it) => it.id === prev && it.available)) sel.value = prev;
+    }
   }
 
   function openItemModal(item) {
@@ -587,7 +591,11 @@
       else if (btn.dataset.act === 'delete') deleteItem(item);
       else if (btn.dataset.act === 'toggle') toggleItem(item, btn);
     });
-    $('qsBtn').addEventListener('click', (e) => quickSale(e.currentTarget));
-    $('qsQty').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('qsBtn').click(); } });
+    if ($('qsBtn')) {
+      $('qsBtn').addEventListener('click', (e) => quickSale(e.currentTarget));
+    }
+    if ($('qsQty') && $('qsBtn')) {
+      $('qsQty').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('qsBtn').click(); } });
+    }
   };
 })();

@@ -214,7 +214,7 @@
       <div class="v-actions">
         <button type="button" class="btn soft" id="vAgain">${DS.icon('qr_code_scanner')}Verify another token</button>
         <button type="button" class="btn soft" id="vCopyLink">${DS.icon('link')}Copy verify link</button>
-        <a class="btn primary" href="/app/login.html">${DS.icon('apps')}Open DIGITAL SMART ID</a>
+        <a class="btn primary" href="/app/index.html">${DS.icon('apps')}Open DIGITAL SMART ID</a>
       </div>`;
 
     $('vAgain').addEventListener('click', () => { setUrlToken(''); renderTokenForm(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
@@ -280,7 +280,7 @@
 
       <div class="v-actions">
         <button type="button" class="btn primary" id="vAgain">${DS.icon('qr_code_scanner')}Try another token</button>
-        <a class="btn soft" href="/app/login.html">${DS.icon('apps')}Open DIGITAL SMART ID</a>
+        <a class="btn soft" href="/app/index.html">${DS.icon('apps')}Open DIGITAL SMART ID</a>
       </div>`;
 
     $('vAgain').addEventListener('click', () => { setUrlToken(''); renderTokenForm({ note: `Previous attempt rejected: ${title} (${reason}). Paste a fresh token to try again.` }); window.scrollTo({ top: 0, behavior: 'smooth' }); });

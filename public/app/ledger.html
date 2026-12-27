@@ -9,6 +9,34 @@
   <link rel="stylesheet" href="assets/css/theme.css">
   <link rel="stylesheet" href="assets/css/ui.css">
   <link rel="stylesheet" href="assets/css/pages.css">
+  <style>
+    .bill-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .cam-wrap {
+      position: relative; border-radius: 14px; overflow: hidden;
+      background: #0B1830; aspect-ratio: 4/3; display: flex; align-items: center; justify-content: center;
+    }
+    .cam-wrap video { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .cam-frame {
+      position: absolute; width: 62%; aspect-ratio: 1;
+      border: 2px solid rgba(255,255,255,.78); border-radius: 16px;
+      box-shadow: 0 0 0 9999px rgba(11,24,48,.35); pointer-events: none;
+    }
+    .cam-placeholder { color: rgba(226,232,240,.85); text-align: center; padding: 18px; font-size: 12.5px; line-height: 1.45; }
+    .bill-verify-card {
+      border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px;
+      background: var(--well); display: flex; flex-direction: column; gap: 8px;
+    }
+    .bill-verify-card.ok { border-color: var(--mint); background: var(--mint-soft); }
+    .bill-verify-card.warn { border-color: var(--amber); background: var(--amber-soft); }
+    .bill-verify-card.bad { border-color: var(--coral); background: var(--coral-soft); }
+    .bill-drop {
+      display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 12px;
+      border: 1.5px dashed var(--line-strong); background: var(--well); cursor: pointer; font-size: 12.5px;
+    }
+    .bill-drop:hover { border-color: var(--rose); }
+    .bill-badge-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; align-items: center; }
+    @media (max-width: 400px) { .bill-actions { grid-template-columns: 1fr; } }
+  </style>
 </head>
 <body>
   <div class="app tint-rose">
@@ -24,6 +52,20 @@
 
       <section id="ledgerHero" class="enter-2" aria-label="Ledger balance">
         <div class="card ink ledger-hero"><div class="skeleton" style="height:210px;background:rgba(255,255,255,.12)"></div></div>
+      </section>
+
+      <section class="card" aria-label="Scan or upload a bill">
+        <div class="section-head" style="margin-bottom:10px">
+          <div>
+            <div class="section-title">Scan &amp; upload bills</div>
+            <div class="section-sub">Scan a verified bill QR or upload today's bill directly into your monthly ledger</div>
+          </div>
+          <span class="bubble rose sm"><span class="icon">qr_code_scanner</span></span>
+        </div>
+        <div class="bill-actions">
+          <button type="button" class="btn primary" id="scanBillBtn"><span class="icon">qr_code_scanner</span>Scan bill QR</button>
+          <button type="button" class="btn soft" id="uploadBillBtn"><span class="icon">upload_file</span>Upload bill</button>
+        </div>
       </section>
 
       <section aria-label="Ledger activity">

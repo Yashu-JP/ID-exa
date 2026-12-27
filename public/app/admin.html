@@ -39,9 +39,9 @@
 
         <div class="quick-grid" id="quickGrid">
           <button type="button" class="quick-action" data-action="add-student"><span class="bubble indigo"><span class="icon">person_add</span></span>New student</button>
+          <button type="button" class="quick-action" data-action="add-subject"><span class="bubble teal"><span class="icon">menu_book</span></span>New subject</button>
           <button type="button" class="quick-action" data-action="notice"><span class="bubble amber"><span class="icon">campaign</span></span>Broadcast notice</button>
-          <button type="button" class="quick-action" data-action="export"><span class="bubble teal"><span class="icon">download</span></span>Export audit CSV</button>
-          <button type="button" class="quick-action" data-action="reset"><span class="bubble rose"><span class="icon">restart_alt</span></span>Reset demo data</button>
+          <button type="button" class="quick-action" data-action="export"><span class="bubble rose"><span class="icon">download</span></span>Export audit CSV</button>
         </div>
 
         <div class="card section-card">
@@ -156,7 +156,7 @@
       <section id="tab-academics" class="admin-tab" role="tabpanel" aria-label="Academics" hidden>
         <div id="acadHero"></div>
         <div class="section-head" style="margin-bottom:0">
-          <div><div class="section-title">Subjects</div><div class="section-sub" id="acadSub">Live attendance record for the demo student</div></div>
+          <div><div class="section-title">Subjects</div><div class="section-sub" id="acadSub">Add subjects and manage attendance counters</div></div>
           <button type="button" class="btn primary sm" id="addSubjectBtn"><span class="icon">add</span>Subject</button>
         </div>
         <div class="stack" id="subjList" style="gap:8px">
@@ -175,20 +175,6 @@
         <div class="stack" id="itemList" style="gap:8px">
           <div class="skeleton" style="height:58px;border-radius:16px"></div>
           <div class="skeleton" style="height:58px;border-radius:16px"></div>
-        </div>
-        <div class="card section-card">
-          <div class="section-head" style="margin-bottom:0">
-            <div><div class="section-title">Quick sale · demo student</div><div class="section-sub">Charge a purchase straight to Aarav's cafe ledger — it appears instantly in the student app</div></div>
-            <span class="bubble rose sm"><span class="icon">point_of_sale</span></span>
-          </div>
-          <div class="quick-sale">
-            <div class="quick-sale-row">
-              <select class="select" id="qsItem" aria-label="Menu item"></select>
-              <input class="input qty-input" id="qsQty" type="number" min="1" max="20" step="1" value="1" inputmode="numeric" aria-label="Quantity">
-            </div>
-            <button type="button" class="btn dark w-full" id="qsBtn"><span class="icon">add_shopping_cart</span>Add to ledger</button>
-            <div class="hint" id="qsHint">Simulated purchase — the canteen counter collects payment.</div>
-          </div>
         </div>
       </section>
 
