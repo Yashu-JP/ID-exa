@@ -22,7 +22,8 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export const SERVER_DIR = path.resolve(__dirname, '..');
-export const DATA_DIR = path.join(SERVER_DIR, 'data');
+export const IS_VERCEL = Boolean(process.env.VERCEL);
+export const DATA_DIR = IS_VERCEL ? path.join('/tmp', 'dsid-data') : path.join(SERVER_DIR, 'data');
 export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 export const DB_FILE = path.join(DATA_DIR, 'db.json');
 

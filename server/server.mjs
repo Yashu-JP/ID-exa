@@ -113,7 +113,41 @@ function parseCookies(req) {
 }
 
 function sessionCookie(sid, maxAgeSec) {
-  return `${COOKIE}=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAgeSec}`;
+  const secure = process.env.VERCEL ? '; Secure' : '';
+  return `${COOKIE}=${sid}; HttpOnly; Path=/; SameSite=Lax${secure}; Max-Age=${maxAgeSec}`;
+}
+
+function sessionSecret(d) {
+  return process.env.SESSION_SECRET || d?.secrets?.docUrlKey || 'dsid-local-session-secret';
+}
+
+function createSessionToken(userId) {
+  const d = getDb();
+  const iat = Date.now();
+  const exp = iat + SESSION_TTL;
+  const payload = Buffer.from(JSON.stringify({ uid: userId, iat, exp })).toString('base64url');
+  const sig = crypto.createHmac('sha256', sessionSecret(d)).update(payload).digest('base64url');
+  const sid = `v1.${payload}.${sig}`;
+  d.sessions[sid] = { userId, createdAt: iat };
+  return sid;
+}
+
+function verifySessionToken(sid, d) {
+  if (!sid || !sid.startsWith('v1.')) return null;
+  const parts = sid.split('.');
+  if (parts.length !== 3) return null;
+  const [, payloadB64, sig] = parts;
+  const expected = crypto.createHmac('sha256', sessionSecret(d)).update(payloadB64).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    if (!payload || !payload.uid || !Number.isFinite(payload.exp) || Date.now() > payload.exp) return null;
+    return payload;
+  } catch (_) {
+    return null;
+  }
 }
 
 function getSession(req) {
@@ -121,15 +155,22 @@ function getSession(req) {
   const sid = parseCookies(req)[COOKIE];
   if (!sid) return null;
   const sess = d.sessions[sid];
-  if (!sess) return null;
-  if (Date.now() - sess.createdAt > SESSION_TTL) {
-    delete d.sessions[sid];
-    saveDb();
-    return null;
+  if (sess) {
+    if (Date.now() - sess.createdAt > SESSION_TTL) {
+      delete d.sessions[sid];
+      saveDb();
+      return null;
+    }
+    const user = d.users.find((u) => u.id === sess.userId);
+    if (!user) return null;
+    return { sid, user, sess };
   }
-  const user = d.users.find((u) => u.id === sess.userId);
+  const token = verifySessionToken(sid, d);
+  if (!token) return null;
+  const user = d.users.find((u) => u.id === token.uid);
   if (!user) return null;
-  return { sid, user, sess };
+  d.sessions[sid] = { userId: user.id, createdAt: token.iat || Date.now() };
+  return { sid, user, sess: d.sessions[sid] };
 }
 
 function initialOf(name) {
@@ -690,8 +731,7 @@ route('POST', '/api/auth/login', async (ctx) => {
     const email = (user.identifiers || []).find((x) => x.includes('@')) || '';
     throw new ApiError(403, 'EMAIL_NOT_VERIFIED', 'Please verify your email address before signing in.', { email });
   }
-  const sid = crypto.randomBytes(24).toString('hex');
-  d.sessions[sid] = { userId: user.id, createdAt: Date.now() };
+  const sid = createSessionToken(user.id);
   audit('auth.login', `Signed in as ${ROLE_LABELS[user.role]}`, actor(user));
   saveDb();
   sendJson(res, 200, { ok: true, user: userPublic(user), redirectUrl: ROLE_HOME[user.role] }, { 'Set-Cookie': sessionCookie(sid, SESSION_TTL / 1000) });
@@ -843,8 +883,7 @@ route('POST', '/api/auth/verify-email', async ({ req, res }) => {
   const user = d.users.find((u) => (u.identifiers || []).some((id) => id.toLowerCase() === email));
   if (!user) throw new ApiError(404, 'USER_NOT_FOUND', 'No account found for that email address.');
   if (user.emailVerified !== false) {
-    const sid = crypto.randomBytes(24).toString('hex');
-    d.sessions[sid] = { userId: user.id, createdAt: Date.now() };
+    const sid = createSessionToken(user.id);
     saveDb();
     sendJson(res, 200, { ok: true, alreadyVerified: true, user: userPublic(user), redirectUrl: ROLE_HOME[user.role] }, { 'Set-Cookie': sessionCookie(sid, SESSION_TTL / 1000) });
     return;
@@ -863,8 +902,7 @@ route('POST', '/api/auth/verify-email', async ({ req, res }) => {
   }
   user.emailVerified = true;
   delete user.verification;
-  const sid = crypto.randomBytes(24).toString('hex');
-  d.sessions[sid] = { userId: user.id, createdAt: Date.now() };
+  const sid = createSessionToken(user.id);
   audit('auth.email_verified', `Email verified for ${email}`, actor(user));
   saveDb();
   sendJson(res, 200, { ok: true, user: userPublic(user), redirectUrl: ROLE_HOME[user.role] }, { 'Set-Cookie': sessionCookie(sid, SESSION_TTL / 1000) });
@@ -1578,6 +1616,7 @@ route('POST', '/api/documents', async ({ req, res, user }) => {
     const doc = {
       id, name: p.name, category: p.category, size: p.buf.length, mime: p.mime,
       uploadedAt: Date.now(), status: 'verified', source: 'upload', storedName,
+      ...(process.env.VERCEL ? { dataBase64: p.buf.toString('base64') } : {}),
     };
     stuCtx.documents.push(doc);
     uploaded.push(doc);
@@ -1644,6 +1683,8 @@ route('GET', '/api/documents/:id/file', ({ res, params, query }) => {
   let buf;
   if (doc.storedName && fs.existsSync(path.join(UPLOAD_DIR, doc.storedName))) {
     buf = fs.readFileSync(path.join(UPLOAD_DIR, doc.storedName));
+  } else if (doc.dataBase64) {
+    buf = Buffer.from(doc.dataBase64, 'base64');
   } else {
     buf = placeholderDocumentBuffer(doc);
   }
@@ -1917,7 +1958,10 @@ route('POST', '/api/ledger/bills', async ({ req, res, user }) => {
     const storedName = `bill_${nextSeq('billfile', 100)}.${ext}`;
     fs.writeFileSync(path.join(UPLOAD_DIR, storedName), buf);
     const mime = ext === 'pdf' ? 'application/pdf' : ext === 'png' ? 'image/png' : 'image/jpeg';
-    billFile = { name: rawName, storedName, mime, size: buf.length, uploadedAt: Date.now() };
+    billFile = {
+      name: rawName, storedName, mime, size: buf.length, uploadedAt: Date.now(),
+      ...(process.env.VERCEL ? { dataBase64: buf.toString('base64') } : {}),
+    };
   }
 
   const iconMap = { Canteen: 'restaurant', Library: 'menu_book', 'Lab / Store': 'science', Transport: 'directions_bus', Hostel: 'apartment', Other: 'receipt_long' };
@@ -2007,8 +2051,14 @@ route('GET', '/api/ledger/bills/:entryId/file', ({ res, params, query }) => {
   }
   if (!entry || !entry.billFile) throw new ApiError(404, 'BILL_FILE_NOT_FOUND', 'Bill file not found.');
   const fullPath = path.join(UPLOAD_DIR, entry.billFile.storedName);
-  if (!fs.existsSync(fullPath)) throw new ApiError(404, 'BILL_FILE_MISSING', 'Stored bill file is missing.');
-  const buf = fs.readFileSync(fullPath);
+  let buf;
+  if (fs.existsSync(fullPath)) {
+    buf = fs.readFileSync(fullPath);
+  } else if (entry.billFile.dataBase64) {
+    buf = Buffer.from(entry.billFile.dataBase64, 'base64');
+  } else {
+    throw new ApiError(404, 'BILL_FILE_MISSING', 'Stored bill file is missing.');
+  }
   const safeName = entry.billFile.name.replace(/[^\w.\- ]+/g, '_');
   send(res, 200, buf, {
     'Content-Type': entry.billFile.mime || 'application/octet-stream',
@@ -2782,7 +2832,23 @@ function serveStatic(req, res, urlPath) {
 
 /* --------------------------- HTTP handler -------------------------- */
 
-const server = http.createServer(async (req, res) => {
+let bootPromise = null;
+let bootInfo = null;
+
+export async function ensureBoot() {
+  if (!bootPromise) {
+    bootPromise = (async () => {
+      ensureDirs();
+      bootInfo = await initPersistence();
+      ensureConfiguredAccounts();
+      return bootInfo;
+    })();
+  }
+  return bootPromise;
+}
+
+export async function handleRequest(req, res) {
+  await ensureBoot();
   const started = Date.now();
   let url;
   try {
@@ -2801,6 +2867,18 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (pathname === '/favicon.ico') { res.writeHead(204); res.end(); return; }
+
+  // On serverless (Vercel), flush Supabase sync before ending the response so writes aren't lost on freeze.
+  let pendingEnd = null;
+  if (process.env.VERCEL && method !== 'GET') {
+    const origEnd = res.end.bind(res);
+    res.end = (...args) => {
+      pendingEnd = Promise.race([flushSync(), new Promise((r) => setTimeout(r, 4000))])
+        .catch(() => {})
+        .finally(() => origEnd(...args));
+      return res;
+    };
+  }
 
   const ctx = { req, res, method, pathname, query: Object.fromEntries(url.searchParams.entries()), params: {}, body: null, user: null, sid: null };
   try {
@@ -2822,40 +2900,42 @@ const server = http.createServer(async (req, res) => {
     ctx.params = matchedParams;
     await matched.handler(ctx);
     if (method !== 'GET' && ctx.user && !ctx.res.writableEnded) saveDb();
-    if (method !== 'GET') {
-      // no await needed; persistence is synchronous for small JSON writes on mutations that matter
-    }
   } catch (err) {
-    if (res.writableEnded) return;
-    if (err instanceof ApiError) {
-      sendJson(res, err.status, { error: err.code, message: err.message, ...err.extra });
-    } else {
-      console.error(`[api] ${method} ${pathname} failed:`, err);
-      sendJson(res, 500, { error: 'INTERNAL_ERROR', message: 'Something went wrong on the server.' });
+    if (!res.writableEnded) {
+      if (err instanceof ApiError) {
+        sendJson(res, err.status, { error: err.code, message: err.message, ...err.extra });
+      } else {
+        console.error(`[api] ${method} ${pathname} failed:`, err);
+        sendJson(res, 500, { error: 'INTERNAL_ERROR', message: 'Something went wrong on the server.' });
+      }
     }
   } finally {
+    if (pendingEnd) await pendingEnd;
     const ms = Date.now() - started;
     if (process.env.LOG_REQUESTS) console.log(`${method} ${pathname} → ${res.statusCode} (${ms}ms)`);
   }
-});
+}
 
 /* ------------------------------ boot ------------------------------- */
 
-ensureDirs();
-const boot = await initPersistence();
-ensureConfiguredAccounts();
-server.listen(PORT, HOST, () => {
-  const d = getDb();
-  const p = persistenceInfo();
-  console.log('');
-  console.log('  DIGITAL SMART ID — campus identity platform backend');
-  console.log(`  App       : http://localhost:${PORT}/ (redirects to /app/index.html)`);
-  console.log(`  API       : http://localhost:${PORT}/api/health`);
-  console.log(`  Storage   : ${path.relative(process.cwd(), DATA_DIR) || DATA_DIR} (local cache + uploads)`);
-  console.log(`  Database  : ${p.mode}${p.projectRef ? ` · Supabase project ${p.projectRef}` : ''}${boot.source ? ` · ${boot.source}` : ''}`);
-  console.log(`  Ed25519   : kid ${d.keys.kid} · fingerprint ${d.keys.fingerprint}`);
-  console.log('');
-});
+const isMain = !process.env.VERCEL && process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMain) {
+  const server = http.createServer(handleRequest);
+  const boot = await ensureBoot();
+  server.listen(PORT, HOST, () => {
+    const d = getDb();
+    const p = persistenceInfo();
+    console.log('');
+    console.log('  DIGITAL SMART ID — campus identity platform backend');
+    console.log(`  App       : http://localhost:${PORT}/ (redirects to /app/index.html)`);
+    console.log(`  API       : http://localhost:${PORT}/api/health`);
+    console.log(`  Storage   : ${path.relative(process.cwd(), DATA_DIR) || DATA_DIR} (local cache + uploads)`);
+    console.log(`  Database  : ${p.mode}${p.projectRef ? ` · Supabase project ${p.projectRef}` : ''}${boot.source ? ` · ${boot.source}` : ''}`);
+    console.log(`  Ed25519   : kid ${d.keys.kid} · fingerprint ${d.keys.fingerprint}`);
+    console.log('');
+  });
+}
 
 function ensureDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -2872,5 +2952,7 @@ async function shutdown() {
   } catch (_) { /* ignore */ }
   process.exit(0);
 }
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+if (isMain) {
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
