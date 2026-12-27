@@ -2842,13 +2842,27 @@ export async function ensureBoot() {
       bootInfo = await initPersistence();
       ensureConfiguredAccounts();
       return bootInfo;
-    })();
+    })().catch((err) => {
+      bootPromise = null;
+      throw err;
+    });
   }
   return bootPromise;
 }
 
 export async function handleRequest(req, res) {
-  await ensureBoot();
+  try {
+    await ensureBoot();
+  } catch (err) {
+    console.error('[boot] failed to initialise server:', err);
+    if (!res.writableEnded) {
+      sendJson(res, 500, {
+        error: 'BOOT_FAILED',
+        message: 'Server failed to initialize. Check environment variables and database configuration.',
+      });
+    }
+    return;
+  }
   const started = Date.now();
   let url;
   try {
