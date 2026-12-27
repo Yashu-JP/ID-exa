@@ -12,16 +12,17 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 import {
   getDb, loadDb, saveDb, resetDb, DATA_DIR, UPLOAD_DIR,
-  hashPassword, verifyPassword, audit, verifyAuditChain, activity, notify,
+  hashPassword, verifyPassword, encryptSecret, decryptSecret, audit, verifyAuditChain, activity, notify,
   nextSeq, slugId, categories, categoryLabel, DEPARTMENTS, ROLE_LABELS,
   attendancePayload, computeSubject, overall, ledgerSummary, liveLedgerPayload, liveBalance,
   cohortBalance, totalCanteenDues, belowThresholdCount, listStudents, getApaarPlain, apaarPublic, maskApaar,
   documentsPayload, placeholderDocumentBuffer, round2, DAY, HOUR, MIN,
-  initPersistence, persistNow, ensureConfiguredAccounts,
+  initPersistence, persistNow, ensureConfiguredAccounts, ensureCohortWorkspace,
   hashVerificationCode, verifyVerificationCode, emptyTimetable,
 } from './lib/store.mjs';
 import { signToken, verifyToken, signBillToken, verifyBillToken } from './lib/credential.mjs';
@@ -185,8 +186,158 @@ function findUserByIdentifier(identifier) {
   return d.users.find((u) => (u.identifiers || []).some((id) => id.toLowerCase() === q)) || null;
 }
 
+function studentContextForUser(user) {
+  const d = getDb();
+  if (user && user.role === 'student' && (!d.student || user.id !== d.student.user_id)) {
+    let c = d.cohort.find((s) => s.ownerUserId === user.id || s.id === user.studentId);
+    if (c) {
+      const ws = ensureCohortWorkspace(c, d);
+      return {
+        kind: 'cohort',
+        id: c.id,
+        name: c.name,
+        roll: c.roll,
+        ref: c,
+        ws,
+        subjects: ws.subjects,
+        timetable: ws.timetable,
+        documents: ws.documents,
+        notifications: ws.notifications,
+        activity: ws.activity,
+        apaar: ws.apaar,
+        ledger: c.ledger,
+      };
+    }
+  }
+  return {
+    kind: 'live',
+    id: d.student.id,
+    name: d.student.name,
+    roll: d.student.roll_number,
+    ref: d.student,
+    ws: d.student,
+    subjects: d.attendance.subjects,
+    timetable: d.timetable,
+    documents: d.documents,
+    notifications: d.notifications,
+    activity: d.activity,
+    apaar: d.student.apaar,
+    ledger: d.ledger,
+  };
+}
+
+function apaarViewFor(apaarObj) {
+  const d = getDb();
+  const a = apaarObj || { linked: false, enc: null, lastSyncedAt: null, provider: null };
+  const plain = a.linked && a.enc ? decryptSecret(a.enc, d.secrets.apaarKey) : null;
+  return {
+    linked: !!a.linked,
+    masked: plain ? maskApaar(plain) : 'XXXX-XXXX-XXXX',
+    full: plain,
+    lastSyncedAt: a.lastSyncedAt || null,
+    provider: a.provider || null,
+  };
+}
+
+function attendancePayloadFor(ctx) {
+  const d = getDb();
+  const T = d.settings.minAttendancePercent;
+  const subjects = (ctx.subjects || []).map((s) => computeSubject(s, T));
+  const ov = overall(ctx.subjects || [], T);
+  if (ctx.kind === 'live') {
+    return {
+      degree: d.attendance.degree,
+      semester: d.attendance.semester,
+      threshold: T,
+      syncedAt: d.attendance.syncedAt,
+      syncedFrom: d.attendance.syncedFrom,
+      subjects,
+      overall: ov,
+      timetable: d.timetable,
+      atRisk: subjects.filter((s) => s.status === 'risk' || s.status === 'critical').map((s) => s.id),
+    };
+  }
+  ctx.ref.attendancePct = ov.pct;
+  return {
+    degree: ctx.ws.degree || 'B.Tech',
+    semester: ctx.ws.semester || d.settings.currentSemester,
+    threshold: T,
+    syncedAt: ctx.ws.syncedAt || null,
+    syncedFrom: ctx.ws.syncedFrom || [],
+    subjects,
+    overall: ov,
+    timetable: ctx.timetable,
+    atRisk: subjects.filter((s) => s.status === 'risk' || s.status === 'critical').map((s) => s.id),
+  };
+}
+
+function documentsPayloadFor(ctx) {
+  const docs = [...(ctx.documents || [])].sort((a, b) => b.uploadedAt - a.uploadedAt);
+  const essentials = categories.filter((c) => c.essential);
+  const have = essentials.filter((c) => docs.some((doc) => doc.category === c.id)).length;
+  const apaar = apaarViewFor(ctx.apaar);
+  return {
+    documents: docs.map((doc) => ({
+      id: doc.id,
+      name: doc.name,
+      category: doc.category,
+      category_label: categoryLabel(doc.category),
+      size: doc.size,
+      mime: doc.mime,
+      uploadedAt: doc.uploadedAt,
+      status: doc.status,
+      source: doc.source,
+    })),
+    categories,
+    readiness: {
+      have,
+      total: essentials.length,
+      essentials: essentials.map((c) => ({
+        id: c.id, label: c.short, icon: c.icon, have: docs.some((doc) => doc.category === c.id),
+      })),
+    },
+    apaar,
+  };
+}
+
+function pushNotificationFor(ctx, { title, body, tone = 'info', icon = 'notifications', kind = 'general' }) {
+  if (ctx.kind === 'live') return notify({ title, body, tone, icon, kind });
+  const entry = { id: slugId('ntf'), title, body, tone, icon, kind, at: Date.now(), read: false };
+  ctx.notifications.unshift(entry);
+  if (ctx.notifications.length > 60) ctx.notifications.length = 60;
+  return entry;
+}
+
+function pushActivityFor(ctx, type, text, page = 'dashboard') {
+  if (ctx.kind === 'live') return activity(type, text, page);
+  const entry = { id: slugId('act'), type, text, page, at: Date.now() };
+  ctx.activity.unshift(entry);
+  if (ctx.activity.length > 40) ctx.activity.length = 40;
+  return entry;
+}
+
+function findDocumentById(docId, user = null) {
+  const d = getDb();
+  const live = d.documents.find((x) => x.id === docId);
+  if (live) return { doc: live, ctx: studentContextForUser(null), list: d.documents, ownerKind: 'live', ownerId: d.student.id };
+  for (const c of d.cohort) {
+    const ws = c.workspace;
+    if (!ws || !Array.isArray(ws.documents)) continue;
+    const hit = ws.documents.find((x) => x.id === docId);
+    if (hit) {
+      if (user && user.role === 'student' && c.ownerUserId !== user.id && c.id !== user.studentId) return null;
+      return { doc: hit, ref: c, list: ws.documents, ownerKind: 'cohort', ownerId: c.id };
+    }
+  }
+  return null;
+}
+
 function resolveStudent(idOrMe, user) {
   const d = getDb();
+  if ((!idOrMe || idOrMe === 'me') && user && user.role === 'student') {
+    const ctx = studentContextForUser(user);
+    return { kind: ctx.kind, id: ctx.id, name: ctx.name, roll: ctx.roll, ref: ctx.ref };
+  }
   let key = idOrMe;
   if (!key || key === 'me') key = user && user.role === 'student' ? d.student.id : null;
   if (!key) return null;
@@ -274,7 +425,8 @@ function issueCredential({ user, scenario = 'valid', req }) {
   const d = getDb();
   const ttl = Math.min(600, Math.max(30, Number(d.settings.qrTtlSeconds) || 120));
   const signed = signToken(d.keys, { ttlSec: ttl, scenario: scenario === 'expired' ? 'expired' : 'valid' });
-  const sub = scenario === 'unknown_subject' ? null : d.student.roll_number;
+  const stuCtx = studentContextForUser(user);
+  const sub = scenario === 'unknown_subject' ? null : stuCtx.roll;
   d.credentials[signed.jti] = {
     jti: signed.jti,
     sub,
@@ -336,7 +488,7 @@ function verifyCredentialToken({ token, user, req }) {
           reason = 'NOT_REGISTERED';
         } else {
           target = resolveStudent(cred.sub, null);
-          if (!target || target.kind !== 'live') reason = 'NOT_REGISTERED';
+          if (!target) reason = 'NOT_REGISTERED';
           else valid = !result.expired;
         }
       }
@@ -364,28 +516,31 @@ function verifyCredentialToken({ token, user, req }) {
   };
 
   if (valid && target) {
-    const docs = [...d.documents]
+    const isLive = target.kind === 'live';
+    const ws = isLive ? d.student : ensureCohortWorkspace(target.ref, d);
+    const docsList = isLive ? d.documents : ws.documents;
+    const docs = [...docsList]
       .filter((doc) => doc.status === 'verified')
       .sort((a, b) => b.uploadedAt - a.uploadedAt);
-    const apaar = apaarPublic();
+    const apaar = isLive ? apaarPublic() : apaarViewFor(ws.apaar);
     const parts = String(token).split('.');
     const sig = parts[2] || '';
     response.certificate = {
       credentialId: result.payload.jti,
       subject: {
-        name: d.student.name,
-        roll: d.student.roll_number,
-        photo: d.student.photo || null,
-        initials: initialOf(d.student.name),
-        department: d.student.department_name,
-        departmentCode: d.student.department_code,
-        year: d.student.year,
-        degree: d.student.degree,
+        name: target.name,
+        roll: target.roll,
+        photo: ws.photo || null,
+        initials: initialOf(target.name),
+        department: isLive ? d.student.department_name : target.ref.deptName,
+        departmentCode: isLive ? d.student.department_code : target.ref.deptCode,
+        year: target.ref.year,
+        degree: ws.degree || (isLive ? d.student.degree : 'B.Tech'),
         institution: d.institution.name,
         city: d.institution.city,
         status: 'Active student',
-        validTill: d.student.valid_till,
-        bloodGroup: d.student.blood_group,
+        validTill: ws.valid_till || (isLive ? d.student.valid_till : '31 May 2028'),
+        bloodGroup: ws.blood_group || '',
       },
       documents: docs.map((doc) => ({
         name: doc.name, category: doc.category, category_label: categoryLabel(doc.category),
@@ -414,15 +569,16 @@ function verifyCredentialToken({ token, user, req }) {
 
   // audit every scan attempt (success and failure)
   let detail;
-  if (valid) detail = `Credential verified for ${d.student.roll_number} · signature valid · ${response.certificate.documentsVerified} documents`;
+  if (valid && target) detail = `Credential verified for ${target.roll} · signature valid · ${response.certificate.documentsVerified} documents`;
   else if (reason === 'EXPIRED') detail = 'Credential rejected · token expired';
   else if (reason === 'BAD_SIGNATURE') detail = 'Credential rejected · signature mismatch (possible tampering)';
   else if (reason === 'NOT_REGISTERED') detail = 'Credential rejected · no matching student record';
   else detail = `Credential rejected · ${reason}`;
   audit('id.verify', detail, { ...actor(user), status: valid ? 'ok' : 'warn' });
   if (valid && target && (!user || user.role !== 'student')) {
-    activity('id', 'Digital credential verified by staff');
-    notify({
+    const tCtx = target.kind === 'live' ? studentContextForUser(null) : { kind: 'cohort', notifications: ensureCohortWorkspace(target.ref, d).notifications, activity: ensureCohortWorkspace(target.ref, d).activity };
+    pushActivityFor(tCtx, 'id', 'Digital credential verified by staff');
+    pushNotificationFor(tCtx, {
       title: 'Digital ID verified',
       body: `Your credential was verified by ${user ? user.name : 'a public verifier'} at ${fmtDateTime(verifiedAt)}.`,
       tone: 'success', icon: 'verified_user', kind: 'id',
@@ -762,51 +918,47 @@ route('GET', '/api/auth/session', ({ res, user }) => {
 
 function mePayload(user) {
   const d = getDb();
-  const cohortStudent = user && user.role === 'student' && user.id !== d.student.user_id
-    ? d.cohort.find((s) => s.ownerUserId === user.id || s.id === user.studentId)
-    : null;
-  if (cohortStudent) {
-    const ws = cohortStudent.workspace || {};
-    const T = d.settings.minAttendancePercent;
-    const subjects = ws.subjects || [];
-    const ov = overall(subjects, T);
-    const docs = ws.documents || [];
-    const essentials = categories.filter((c) => c.essential);
-    const have = essentials.filter((c) => docs.some((doc) => doc.category === c.id)).length;
+  const ctx = studentContextForUser(user);
+  const att = attendancePayloadFor(ctx);
+  const docs = documentsPayloadFor(ctx);
+  const apaar = apaarViewFor(ctx.apaar);
+  if (ctx.kind === 'cohort') {
+    const c = ctx.ref;
+    const ws = ctx.ws;
     return {
       profile: {
-        id: cohortStudent.id, name: cohortStudent.name, roll_number: cohortStudent.roll, year: cohortStudent.year,
+        id: c.id, name: c.name, roll_number: c.roll, year: c.year,
         semester: ws.semester || d.settings.currentSemester, degree: ws.degree || 'B.Tech',
-        department_code: cohortStudent.deptCode, department_name: cohortStudent.deptName,
-        institution: d.institution.name, email: cohortStudent.email,
-        phone: ws.phone || '', photo: ws.photo || null, initials: initialOf(cohortStudent.name),
+        department_code: c.deptCode, department_name: c.deptName,
+        institution: ws.institution || d.institution.name, email: c.email,
+        phone: ws.phone || '', photo: ws.photo || null, initials: initialOf(c.name),
         blood_group: ws.blood_group || '', valid_till: ws.valid_till || '31 May 2028', issued_on: ws.issued_on || '',
-        apaar: { linked: false, masked: 'XXXX-XXXX-XXXX', full: null, lastSyncedAt: null, provider: null },
+        mentor: ws.mentor || '', dob: ws.dob || '', gender: ws.gender || '',
+        address: ws.address || '', guardian_name: ws.guardian_name || '', guardian_phone: ws.guardian_phone || '',
+        bio: ws.bio || '',
+        apaar: { linked: apaar.linked, masked: apaar.masked, full: apaar.full, lastSyncedAt: apaar.lastSyncedAt, provider: apaar.provider },
       },
       summary: {
-        attendancePct: ov.pct, attended: ov.attended, held: ov.held,
-        safeBunks: ov.safe, threshold: T,
-        dues: Math.max(0, cohortBalance(cohortStudent)), docsCount: docs.length,
-        readiness: {
-          have, total: essentials.length,
-          essentials: essentials.map((c) => ({ id: c.id, label: c.short, icon: c.icon, have: docs.some((doc) => doc.category === c.id) })),
-        },
+        attendancePct: att.overall.pct, attended: att.overall.attended, held: att.overall.held,
+        safeBunks: att.overall.safe, threshold: att.threshold,
+        dues: Math.max(0, cohortBalance(c)), docsCount: docs.documents.length,
+        readiness: docs.readiness,
         idStatus: 'Active',
-        unread: (ws.notifications || []).filter((n) => !n.read).length,
-        atRiskSubject: null,
+        unread: ctx.notifications.filter((n) => !n.read).length,
+        atRiskSubject: att.subjects.find((s) => s.status === 'critical' || s.status === 'risk') || null,
       },
     };
   }
-  const att = attendancePayload();
-  const docs = documentsPayload();
-  const apaar = apaarPublic();
   return {
     profile: {
       id: d.student.id, name: d.student.name, roll_number: d.student.roll_number, year: d.student.year,
       semester: d.student.semester, degree: d.student.degree, department_code: d.student.department_code,
-      department_name: d.student.department_name, institution: d.institution.name, email: d.student.email,
+      department_name: d.student.department_name, institution: d.student.institution || d.institution.name, email: d.student.email,
       phone: d.student.phone, photo: d.student.photo || null, initials: initialOf(d.student.name),
       blood_group: d.student.blood_group, valid_till: d.student.valid_till, issued_on: d.student.issued_on,
+      mentor: d.student.mentor || '', dob: d.student.dob || '', gender: d.student.gender || '',
+      address: d.student.address || '', guardian_name: d.student.guardian_name || '', guardian_phone: d.student.guardian_phone || '',
+      bio: d.student.bio || '',
       apaar: { linked: apaar.linked, masked: apaar.masked, full: apaar.full, lastSyncedAt: apaar.lastSyncedAt, provider: apaar.provider },
     },
     summary: {
@@ -828,6 +980,7 @@ route('PUT', '/api/students/me', async ({ req, res, user }) => {
   requireUser(user, ['student']);
   const body = await jsonBody(req);
   const d = getDb();
+  const ctx = studentContextForUser(user);
   const next = {};
   if (body.name !== undefined) {
     const name = str(body.name, 60);
@@ -837,11 +990,13 @@ route('PUT', '/api/students/me', async ({ req, res, user }) => {
   if (body.email !== undefined) {
     const email = str(body.email, 120).toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError(400, 'INVALID_EMAIL', 'Enter a valid email address.');
+    const emailTaken = d.users.some((x) => x.id !== user.id && (x.identifiers || []).some((id) => id.toLowerCase() === email));
+    if (emailTaken) throw new ApiError(409, 'EMAIL_EXISTS', 'That email address is already used by another account.');
     next.email = email;
   }
   if (body.phone !== undefined) {
     const phone = str(body.phone, 24);
-    if (!/^[+]?[\d\s\-()]{7,20}$/.test(phone)) throw new ApiError(400, 'INVALID_PHONE', 'Enter a valid phone number (7–20 digits).');
+    if (phone && !/^[+]?[\d\s\-()]{7,20}$/.test(phone)) throw new ApiError(400, 'INVALID_PHONE', 'Enter a valid phone number (7–20 digits).');
     next.phone = phone;
   }
   if (body.photo !== undefined) {
@@ -853,46 +1008,362 @@ route('PUT', '/api/students/me', async ({ req, res, user }) => {
       next.photo = p;
     }
   }
-  if (!Object.keys(next).length) throw new ApiError(400, 'NOTHING_TO_UPDATE', 'No profile fields were provided.');
-  const changed = Object.keys(next);
-  Object.assign(d.student, next);
-  const u = d.users.find((x) => x.id === 'u_student');
+  if (body.roll_number !== undefined) {
+    const roll = str(body.roll_number, 24).toUpperCase();
+    if (roll && !/^[A-Z0-9-]{3,24}$/.test(roll)) throw new ApiError(400, 'INVALID_ROLL', 'Roll number must be 3–24 letters, digits or dashes.');
+    if (roll) {
+      const rollNorm = roll.toLowerCase();
+      const conflict = d.users.some((x) => x.id !== user.id && (x.identifiers || []).some((id) => id.toLowerCase() === rollNorm))
+        || (ctx.kind === 'cohort' && d.student && !d.student.placeholder && String(d.student.roll_number || '').toLowerCase() === rollNorm)
+        || d.cohort.some((c) => c.id !== ctx.id && String(c.roll || '').toLowerCase() === rollNorm);
+      if (conflict) throw new ApiError(409, 'ROLL_EXISTS', 'That roll number is already registered to another student.');
+      next.roll_number = roll;
+    }
+  }
+  if (body.institution !== undefined) next.institution = str(body.institution, 100);
+  if (body.department_code !== undefined) {
+    const code = str(body.department_code, 16).toUpperCase();
+    next.department_code = code;
+    const foundDept = DEPARTMENTS.find((x) => x.code === code);
+    if (foundDept && body.department_name === undefined) next.department_name = foundDept.name;
+  }
+  if (body.department_name !== undefined) next.department_name = str(body.department_name, 80);
+  if (body.degree !== undefined) next.degree = str(body.degree, 40);
+  if (body.year !== undefined) next.year = str(body.year, 30);
+  if (body.semester !== undefined) next.semester = str(body.semester, 30);
+  if (body.mentor !== undefined) next.mentor = str(body.mentor, 60);
+  if (body.valid_till !== undefined) next.valid_till = str(body.valid_till, 30);
+  if (body.issued_on !== undefined) next.issued_on = str(body.issued_on, 30);
+  if (body.blood_group !== undefined) next.blood_group = str(body.blood_group, 10).toUpperCase();
+  if (body.dob !== undefined) next.dob = str(body.dob, 24);
+  if (body.gender !== undefined) next.gender = str(body.gender, 24);
+  if (body.address !== undefined) next.address = str(body.address, 220);
+  if (body.guardian_name !== undefined) next.guardian_name = str(body.guardian_name, 60);
+  if (body.guardian_phone !== undefined) {
+    const gp = str(body.guardian_phone, 24);
+    if (gp && !/^[+]?[\d\s\-()]{7,20}$/.test(gp)) throw new ApiError(400, 'INVALID_PHONE', 'Enter a valid emergency contact phone number.');
+    next.guardian_phone = gp;
+  }
+  if (body.bio !== undefined) next.bio = str(body.bio, 240);
+
+  let apaarUpdated = false;
+  if (body.apaar_id !== undefined && String(body.apaar_id).trim() !== '') {
+    const digits = String(body.apaar_id).replace(/\D/g, '');
+    if (digits.length !== 12) throw new ApiError(400, 'INVALID_APAAR', 'APAAR / ABC ID must be exactly 12 digits.');
+    const formatted = `${digits.slice(0, 4)}-${digits.slice(4, 8)}-${digits.slice(8, 12)}`;
+    ctx.apaar.linked = true;
+    ctx.apaar.enc = encryptSecret(formatted, d.secrets.apaarKey);
+    ctx.apaar.lastSyncedAt = Date.now();
+    ctx.apaar.provider = ctx.apaar.provider || 'Manual profile entry';
+    apaarUpdated = true;
+  }
+
+  if (!Object.keys(next).length && !apaarUpdated) throw new ApiError(400, 'NOTHING_TO_UPDATE', 'No profile fields were provided.');
+  const changed = [...Object.keys(next), ...(apaarUpdated ? ['apaar_id'] : [])];
+  if (ctx.kind === 'cohort') {
+    if (next.name !== undefined) ctx.ref.name = next.name;
+    if (next.email !== undefined) ctx.ref.email = next.email;
+    if (next.roll_number !== undefined) ctx.ref.roll = next.roll_number;
+    if (next.department_code !== undefined) ctx.ref.deptCode = next.department_code;
+    if (next.department_name !== undefined) ctx.ref.deptName = next.department_name;
+    if (next.year !== undefined) ctx.ref.year = next.year;
+    for (const k of ['phone', 'photo', 'institution', 'degree', 'semester', 'mentor', 'valid_till', 'issued_on', 'blood_group', 'dob', 'gender', 'address', 'guardian_name', 'guardian_phone', 'bio']) {
+      if (next[k] !== undefined) ctx.ws[k] = next[k];
+    }
+  } else {
+    Object.assign(d.student, next);
+  }
+  const u = d.users.find((x) => x.id === user.id);
   if (u && next.name) u.name = next.name;
-  if (u && next.email) u.identifiers[0] = next.email;
-  if (next.photo !== undefined && Object.keys(next).length === 1) changed.splice(0, changed.length, 'photo');
+  if (u && next.email) {
+    const emailIdx = (u.identifiers || []).findIndex((id) => id.includes('@'));
+    if (emailIdx >= 0) u.identifiers[emailIdx] = next.email;
+    else u.identifiers.unshift(next.email);
+  }
+  if (u && next.roll_number) {
+    const rollNorm = next.roll_number.toLowerCase();
+    const rollIdx = (u.identifiers || []).findIndex((id) => id && !id.includes('@'));
+    if (rollIdx >= 0) u.identifiers[rollIdx] = rollNorm;
+    else u.identifiers.push(rollNorm);
+  }
+  if (next.photo !== undefined && changed.length === 1) changed.splice(0, changed.length, 'photo');
   audit('profile.update', `Profile updated · ${changed.join(', ')}`, actor(user));
-  activity('profile', `Profile updated (${changed.join(', ')})`);
+  pushActivityFor(ctx, 'profile', `Profile updated (${changed.join(', ')})`);
   saveDb();
-  sendJson(res, 200, { ok: true, ...mePayload() });
+  sendJson(res, 200, { ok: true, ...mePayload(user) });
+});
+
+/* ---- profile document auto-fill / extraction ---- */
+
+function decodePdfLiteral(s) {
+  return s
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, '\r')
+    .replace(/\\t/g, '\t')
+    .replace(/\\\(/g, '(')
+    .replace(/\\\)/g, ')')
+    .replace(/\\\\/g, '\\');
+}
+
+function extractTextFromPdfBuffer(buf) {
+  const chunks = [];
+  const collect = (strChunk) => {
+    const paren = strChunk.match(/\((?:\\.|[^\\()])*\)/g);
+    if (paren) {
+      for (const p of paren) {
+        const inner = decodePdfLiteral(p.slice(1, -1)).trim();
+        if (inner && /[A-Za-z0-9]/.test(inner)) chunks.push(inner);
+      }
+    }
+  };
+  const rawLatin = buf.toString('latin1');
+  collect(rawLatin);
+  // Inflate FlateDecode streams inside PDFs to catch compressed text
+  let idx = 0;
+  while (idx < buf.length && chunks.length < 4000) {
+    const sStart = buf.indexOf(Buffer.from('stream'), idx);
+    if (sStart === -1) break;
+    let dataStart = sStart + 6;
+    if (buf[dataStart] === 0x0d && buf[dataStart + 1] === 0x0a) dataStart += 2;
+    else if (buf[dataStart] === 0x0a || buf[dataStart] === 0x0d) dataStart += 1;
+    const sEnd = buf.indexOf(Buffer.from('endstream'), dataStart);
+    if (sEnd === -1) break;
+    const slice = buf.subarray(dataStart, sEnd);
+    try {
+      const inflated = zlib.inflateSync(slice).toString('latin1');
+      collect(inflated);
+    } catch (_) { /* not a zlib stream */ }
+    idx = sEnd + 9;
+  }
+  return chunks.join(' \n ');
+}
+
+function extractProfileFromText(text, fileName = '') {
+  const src = `${text || ''}\n${String(fileName || '').replace(/[_-]+/g, ' ')}`.trim();
+  const out = {};
+  const emailM = src.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+  if (emailM) out.email = emailM[0].toLowerCase();
+
+  const phoneM = src.match(/(?:\+91[\s-]?)?([6-9]\d{4}[\s-]?\d{5})/);
+  if (phoneM) out.phone = phoneM[0].replace(/\s+/g, ' ').trim();
+
+  const bloodM = src.match(/(?:blood\s*(?:group|type)?\s*[:\-]?\s*)(AB|A|B|O)\s*([+\-]|pos(?:itive)?|neg(?:ative)?)/i);
+  if (bloodM) {
+    const sign = /neg|\-/i.test(bloodM[2]) ? '-' : '+';
+    out.blood_group = `${bloodM[1].toUpperCase()}${sign}`;
+  }
+
+  const dobM = src.match(/(?:d\.?o\.?b\.?|date\s*of\s*birth)\s*[:\-]?\s*(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}|\d{4}[\/\-.]\d{1,2}[\/\-.]\d{1,2})/i);
+  if (dobM) out.dob = dobM[1];
+
+  const validM = src.match(/(?:valid\s*(?:till|upto|until|thru)|exp(?:iry)?)\s*[:\-]?\s*([A-Za-z]{3,9}\s+\d{4}|\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4})/i);
+  if (validM) out.valid_till = validM[1].trim();
+
+  const rollM = src.match(/(?:roll\s*(?:no\.?|number)?|usn|reg(?:istration)?\s*(?:no\.?|number)?|enrollment\s*(?:no\.?|id)?)\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-]{3,20})/i);
+  if (rollM) out.roll_number = rollM[1].toUpperCase();
+
+  const nameM = src.match(/(?:student\s*name|full\s*name|name)\s*[:\-]\s*([A-Za-z][A-Za-z .]{2,48})/i);
+  if (nameM) out.name = nameM[1].replace(/\s+/g, ' ').trim();
+
+  const instM = src.match(/(?:college|institution|university|institute)\s*[:\-]\s*([A-Za-z][A-Za-z0-9 &.,'()\-]{4,80})/i)
+    || src.match(/([A-Za-z][A-Za-z0-9 &.,'\-]{3,55}\s+(?:Institute|University|College)(?:\s+of\s+[A-Za-z &]{3,35})?)/i);
+  if (instM) out.institution = instM[1].replace(/\s+/g, ' ').trim();
+
+  const mentorM = src.match(/(?:mentor|advisor|proctor|class\s*teacher)\s*[:\-]\s*((?:Dr|Prof|Mr|Mrs|Ms)?\.?\s*[A-Za-z][A-Za-z .]{2,42})/i);
+  if (mentorM) out.mentor = mentorM[1].replace(/\s+/g, ' ').trim();
+
+  const degM = src.match(/\b(B\.?\s?Tech|M\.?\s?Tech|B\.?\s?E\.?|M\.?\s?E\.?|BCA|MCA|B\.?\s?Sc|M\.?\s?Sc|MBA|BBA|Ph\.?\s?D)\b/i);
+  if (degM) out.degree = degM[1].replace(/\s+/g, '');
+
+  const semM = src.match(/(?:semester|sem)\s*[:\-]?\s*(VIII|VII|VI|IV|V|III|II|I|[1-8])\b/i);
+  if (semM) {
+    const map = { 1: 'I', 2: 'II', 3: 'III', 4: 'IV', 5: 'V', 6: 'VI', 7: 'VII', 8: 'VIII' };
+    const val = semM[1].toUpperCase();
+    out.semester = `Semester ${map[val] || val}`;
+  }
+
+  const yrM = src.match(/\b(first|second|third|fourth|1st|2nd|3rd|4th)\s*year\b/i);
+  if (yrM) {
+    const ymap = { first: 'First Year', '1st': 'First Year', second: 'Second Year', '2nd': 'Second Year', third: 'Third Year', '3rd': 'Third Year', fourth: 'Fourth Year', '4th': 'Fourth Year' };
+    out.year = ymap[yrM[1].toLowerCase()];
+  }
+
+  const deptMap = [
+    ['CSE', /\b(cse|computer\s*science(?:\s*(?:&|and)\s*engineering)?)\b/i],
+    ['ECE', /\b(ece|electronics\s*(?:&|and)\s*communication)\b/i],
+    ['EEE', /\b(eee|electrical\s*(?:&|and)\s*electronics)\b/i],
+    ['ME', /\b(mech(?:anical)?\s*engineering|\bme\b)\b/i],
+    ['CIVIL', /\b(civil\s*engineering|\bcivil\b)\b/i],
+    ['IT', /\b(information\s*technology|\bit\b)\b/i],
+  ];
+  for (const [code, re] of deptMap) {
+    if (re.test(src)) {
+      out.department_code = code;
+      const dObj = DEPARTMENTS.find((x) => x.code === code);
+      if (dObj) out.department_name = dObj.name;
+      break;
+    }
+  }
+
+  const apaarM = src.match(/(?:apaar|abc\s*id|aadhaar|aadhar)\s*(?:id|no\.?|number)?\s*[:\-]?\s*(\d{4}[\s-]?\d{4}[\s-]?\d{4})/i);
+  if (apaarM) out.apaar_id = apaarM[1].replace(/\D/g, '');
+
+  const addrM = src.match(/(?:address|residence)\s*[:\-]\s*([^\n]{8,140})/i);
+  if (addrM) out.address = addrM[1].replace(/\s+/g, ' ').trim();
+
+  const guardM = src.match(/(?:guardian|parent|father|mother|emergency\s*contact)\s*(?:name)?\s*[:\-]\s*([A-Za-z][A-Za-z .]{2,48})/i);
+  if (guardM) out.guardian_name = guardM[1].replace(/\s+/g, ' ').trim();
+
+  if (/\b(female)\b/i.test(src)) out.gender = 'Female';
+  else if (/\b(male)\b/i.test(src)) out.gender = 'Male';
+
+  return out;
+}
+
+async function extractWithGemini({ mime, dataBase64, fileName }) {
+  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  const models = [process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite', 'gemini-flash-latest'];
+  const prompt = `Extract all student identity and academic profile details visible in this document (${fileName || 'uploaded document'}). Return ONLY a valid JSON object (no markdown fences) with any of these keys that are clearly visible (omit keys that are not present or illegible):
+name, roll_number, institution, department_code (e.g. CSE, ECE, ME, CIVIL, EEE, IT), department_name, degree, year (First Year/Second Year/Third Year/Fourth Year), semester (e.g. Semester I), blood_group (e.g. O+, A+), dob, gender, email, phone, mentor, valid_till, issued_on, address, guardian_name, guardian_phone, apaar_id (12 digits only).`;
+  for (const model of [...new Set(models)]) {
+    const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{
+          parts: [
+            { text: prompt },
+            { inlineData: { mimeType: mime, data: dataBase64 } },
+          ],
+        }],
+        generationConfig: { responseMimeType: 'application/json', temperature: 0.1 },
+      }),
+    });
+    if (!resp.ok) {
+      console.warn(`[extract] Gemini (${model}) returned HTTP`, resp.status);
+      continue;
+    }
+    const json = await resp.json();
+    const raw = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    if (!raw) continue;
+    try {
+      const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+      const parsed = JSON.parse(cleaned);
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch (_) {
+      continue;
+    }
+  }
+  return null;
+}
+
+route('POST', '/api/students/me/extract-profile', async ({ req, res, user }) => {
+  requireUser(user, ['student']);
+  const body = await jsonBody(req);
+  const fileName = path.basename(str(body.name, 140) || 'document');
+  const ocrText = str(body.ocrText || '', 20000);
+  const ext = (fileName.split('.').pop() || '').toLowerCase();
+  const mime = str(body.mime, 60) || (ext === 'pdf' ? 'application/pdf' : ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg');
+  const dataBase64 = String(body.dataBase64 || '');
+  if (!dataBase64 && !ocrText) throw new ApiError(400, 'NO_FILE', 'Upload a photo or document to extract details from.');
+  let buf = Buffer.alloc(0);
+  if (dataBase64) {
+    try { buf = Buffer.from(dataBase64, 'base64'); } catch (_) { buf = Buffer.alloc(0); }
+    if (buf.length > MAX_FILE) throw new ApiError(413, 'FILE_TOO_LARGE', 'File must be 6 MB or smaller.');
+  }
+
+  let extracted = null;
+  let mode = 'local-parser';
+  if (dataBase64 && process.env.GEMINI_API_KEY) {
+    try {
+      extracted = await extractWithGemini({ mime, dataBase64, fileName });
+      if (extracted) mode = 'gemini';
+    } catch (e) {
+      console.warn('[extract] Gemini extraction failed:', e.message);
+    }
+  }
+  if (!extracted) {
+    let text = ocrText;
+    if (!text && buf.length && ext === 'pdf') {
+      text = extractTextFromPdfBuffer(buf);
+    }
+    extracted = extractProfileFromText(text, fileName);
+  }
+
+  const allowedKeys = [
+    'name', 'roll_number', 'institution', 'department_code', 'department_name',
+    'degree', 'year', 'semester', 'blood_group', 'dob', 'gender',
+    'email', 'phone', 'mentor', 'valid_till', 'issued_on',
+    'address', 'guardian_name', 'guardian_phone', 'apaar_id', 'bio',
+  ];
+  const clean = {};
+  for (const k of allowedKeys) {
+    const v = extracted[k];
+    if (v !== undefined && v !== null && String(v).trim() !== '') {
+      clean[k] = String(v).trim();
+    }
+  }
+  if (clean.apaar_id) clean.apaar_id = clean.apaar_id.replace(/\D/g, '').slice(0, 12);
+  if (clean.department_code) {
+    clean.department_code = clean.department_code.toUpperCase();
+    const dObj = DEPARTMENTS.find((x) => x.code === clean.department_code);
+    if (dObj && !clean.department_name) clean.department_name = dObj.name;
+  }
+  const matchedFields = Object.keys(clean);
+  const ocrAvailable = Boolean(process.env.GEMINI_API_KEY);
+  audit('profile.extract', `Extracted ${matchedFields.length} profile fields from ${fileName} (${mode})`, actor(user));
+  saveDb();
+
+  let message;
+  if (matchedFields.length > 0) {
+    message = mode === 'gemini'
+      ? `AI read ${matchedFields.length} ${matchedFields.length === 1 ? 'field' : 'fields'} from ${fileName}. Review and tap Save.`
+      : `Auto-filled ${matchedFields.length} ${matchedFields.length === 1 ? 'field' : 'fields'} from ${fileName}. Review and edit anything else manually.`;
+  } else if (ext !== 'pdf' && !ocrAvailable) {
+    message = 'No readable text found locally in this photo. Add GEMINI_API_KEY in .env for full AI OCR on photos, or type your details below.';
+  } else {
+    message = 'Could not auto-detect profile fields from this document. You can type them manually below.';
+  }
+
+  sendJson(res, 200, {
+    ok: true,
+    mode,
+    ocrAvailable,
+    extracted: clean,
+    matchedFields,
+    matchedCount: matchedFields.length,
+    message,
+  });
 });
 
 route('GET', '/api/notifications', ({ res, user }) => {
   requireUser(user, ['student', 'admin', 'faculty']);
-  const d = getDb();
-  sendJson(res, 200, { notifications: d.notifications, unread: d.notifications.filter((n) => !n.read).length });
+  const ctx = user.role === 'student' ? studentContextForUser(user) : studentContextForUser(null);
+  sendJson(res, 200, { notifications: ctx.notifications, unread: ctx.notifications.filter((n) => !n.read).length });
 });
 
 route('POST', '/api/notifications/read-all', ({ res, user }) => {
   requireUser(user, ['student', 'admin', 'faculty']);
-  const d = getDb();
-  d.notifications.forEach((n) => { n.read = true; });
+  const ctx = user.role === 'student' ? studentContextForUser(user) : studentContextForUser(null);
+  ctx.notifications.forEach((n) => { n.read = true; });
   saveDb();
   sendJson(res, 200, { ok: true, unread: 0 });
 });
 
 route('POST', '/api/notifications/:id/read', ({ res, user, params }) => {
   requireUser(user, ['student', 'admin', 'faculty']);
-  const d = getDb();
-  const n = d.notifications.find((x) => x.id === params.id);
+  const ctx = user.role === 'student' ? studentContextForUser(user) : studentContextForUser(null);
+  const n = ctx.notifications.find((x) => x.id === params.id);
   if (n) n.read = true;
   saveDb();
-  sendJson(res, 200, { ok: true, unread: d.notifications.filter((x) => !x.read).length });
+  sendJson(res, 200, { ok: true, unread: ctx.notifications.filter((x) => !x.read).length });
 });
 
 route('GET', '/api/activity', ({ res, user }) => {
   requireUser(user, ['student', 'admin', 'faculty']);
-  const d = getDb();
-  sendJson(res, 200, { items: d.activity.slice(0, 12) });
+  const ctx = user.role === 'student' ? studentContextForUser(user) : studentContextForUser(null);
+  sendJson(res, 200, { items: ctx.activity.slice(0, 12) });
 });
 
 /* ---- QR credentials ---- */
@@ -922,14 +1393,16 @@ route('POST', '/api/verify', async (ctx) => {
 
 route('GET', '/api/attendance/me', ({ res, user }) => {
   requireUser(user, ['student', 'faculty', 'admin']);
-  sendJson(res, 200, attendancePayload());
+  const stuCtx = user.role === 'student' ? studentContextForUser(user) : studentContextForUser(null);
+  sendJson(res, 200, attendancePayloadFor(stuCtx));
 });
 
 route('PATCH', '/api/attendance/subjects/:id', async ({ req, res, user, params }) => {
   requireUser(user, ['student', 'faculty', 'admin']);
   const body = await jsonBody(req);
   const d = getDb();
-  const subj = d.attendance.subjects.find((s) => s.id === params.id || s.code === params.id);
+  const stuCtx = user.role === 'student' ? studentContextForUser(user) : studentContextForUser(null);
+  const subj = stuCtx.subjects.find((s) => s.id === params.id || s.code === params.id);
   if (!subj) throw new ApiError(404, 'SUBJECT_NOT_FOUND', 'Subject not found.');
   const attended = Number(body.attended);
   const held = Number(body.held);
@@ -942,17 +1415,18 @@ route('PATCH', '/api/attendance/subjects/:id', async ({ req, res, user, params }
   subj.held = held;
   const after = computeSubject({ ...subj }, T);
   audit('attendance.mark', `${subj.code} ${subj.name} updated to ${attended}/${held} (${after.pct}%)`, actor(user));
-  activity('attendance', `Attendance updated · ${subj.name} (${attended}/${held} · ${after.pct}%)`, 'attendance');
-  notifyAttendanceRisk(after, before);
+  pushActivityFor(stuCtx, 'attendance', `Attendance updated · ${subj.name} (${attended}/${held} · ${after.pct}%)`, 'attendance');
+  if (stuCtx.kind === 'live') notifyAttendanceRisk(after, before);
   saveDb();
-  sendJson(res, 200, { ok: true, subject: after, attendance: attendancePayload() });
+  sendJson(res, 200, { ok: true, subject: after, attendance: attendancePayloadFor(stuCtx) });
 });
 
 route('POST', '/api/attendance/subjects/:id/mark', async ({ req, res, user, params }) => {
   requireUser(user, ['student', 'faculty', 'admin']);
   const body = await jsonBody(req);
   const d = getDb();
-  const subj = d.attendance.subjects.find((s) => s.id === params.id || s.code === params.id);
+  const stuCtx = user.role === 'student' ? studentContextForUser(user) : studentContextForUser(null);
+  const subj = stuCtx.subjects.find((s) => s.id === params.id || s.code === params.id);
   if (!subj) throw new ApiError(404, 'SUBJECT_NOT_FOUND', 'Subject not found.');
   const action = body.action;
   if (!['present', 'absent', 'cancelled'].includes(action)) throw new ApiError(400, 'INVALID_ACTION', 'Action must be present, absent or cancelled.');
@@ -962,10 +1436,10 @@ route('POST', '/api/attendance/subjects/:id/mark', async ({ req, res, user, para
   else if (action === 'absent') { subj.held += 1; }
   const after = computeSubject({ ...subj }, T);
   audit('attendance.mark', `${subj.code} marked ${action} (${subj.attended}/${subj.held})`, actor(user));
-  activity('attendance', `Attendance marked · ${subj.name} (${action[0].toUpperCase() + action.slice(1)})`, 'attendance');
-  notifyAttendanceRisk(after, before);
+  pushActivityFor(stuCtx, 'attendance', `Attendance marked · ${subj.name} (${action[0].toUpperCase() + action.slice(1)})`, 'attendance');
+  if (stuCtx.kind === 'live') notifyAttendanceRisk(after, before);
   saveDb();
-  sendJson(res, 200, { ok: true, subject: after, attendance: attendancePayload() });
+  sendJson(res, 200, { ok: true, subject: after, attendance: attendancePayloadFor(stuCtx) });
 });
 
 const SLOT_STATUS = ['present', 'absent', 'cancelled', null];
@@ -974,58 +1448,65 @@ route('PATCH', '/api/attendance/timetable/:slotId', async ({ req, res, user, par
   requireUser(user, ['student', 'faculty', 'admin']);
   const body = await jsonBody(req);
   const d = getDb();
-  const slot = d.timetable.slots.find((s) => s.id === params.slotId);
+  const stuCtx = user.role === 'student' ? studentContextForUser(user) : studentContextForUser(null);
+  const slot = stuCtx.timetable.slots.find((s) => s.id === params.slotId);
   if (!slot) throw new ApiError(404, 'SLOT_NOT_FOUND', 'Timetable slot not found.');
   const nextStatus = body.status === undefined ? null : body.status;
   if (!SLOT_STATUS.includes(nextStatus)) throw new ApiError(400, 'INVALID_STATUS', 'Status must be present, absent, cancelled or null.');
-  const subj = d.attendance.subjects.find((s) => s.id === slot.subjectId);
+  const subj = stuCtx.subjects.find((s) => s.id === slot.subjectId);
   if (!subj) throw new ApiError(404, 'SUBJECT_NOT_FOUND', 'The subject for this slot no longer exists.');
   const T = d.settings.minAttendancePercent;
   const before = computeSubject({ ...subj }, T);
   const prevStatus = slot.status;
   if (prevStatus !== nextStatus) {
-    // reverse previous state
     if (prevStatus === 'present') { subj.attended = Math.max(0, subj.attended - 1); subj.held = Math.max(0, subj.held - 1); }
     else if (prevStatus === 'absent') { subj.held = Math.max(0, subj.held - 1); }
-    // apply new state
     if (nextStatus === 'present') { subj.attended += 1; subj.held += 1; }
     else if (nextStatus === 'absent') { subj.held += 1; }
     slot.status = nextStatus;
     const label = nextStatus ? nextStatus[0].toUpperCase() + nextStatus.slice(1) : 'Cleared';
     audit('attendance.mark', `${subj.code} · ${slot.day} ${slot.start} marked ${label} via timetable`, actor(user));
-    activity('attendance', `Timetable · ${subj.name} (${slot.day.toUpperCase()} ${slot.start}) → ${label}`, 'attendance');
-    notifyAttendanceRisk(computeSubject({ ...subj }, T), before);
+    pushActivityFor(stuCtx, 'attendance', `Timetable · ${subj.name} (${slot.day.toUpperCase()} ${slot.start}) → ${label}`, 'attendance');
+    if (stuCtx.kind === 'live') notifyAttendanceRisk(computeSubject({ ...subj }, T), before);
     saveDb();
   }
-  sendJson(res, 200, { ok: true, slot: { ...slot }, attendance: attendancePayload() });
+  sendJson(res, 200, { ok: true, slot: { ...slot }, attendance: attendancePayloadFor(stuCtx) });
 });
 
 route('POST', '/api/attendance/sync-from-documents', ({ res, user }) => {
   requireUser(user, ['student', 'faculty', 'admin']);
   const d = getDb();
-  const degreeDocs = d.documents.filter((doc) => doc.category === 'marksheet_tc');
+  const stuCtx = user.role === 'student' ? studentContextForUser(user) : studentContextForUser(null);
+  const degreeDocs = stuCtx.documents.filter((doc) => doc.category === 'marksheet_tc');
   if (!degreeDocs.length) {
     throw new ApiError(409, 'NO_DEGREE_DOCUMENT', 'No marksheet or degree document found in your vault. Upload one in Document Vault, then sync again.', { action: 'upload' });
   }
-  d.attendance.syncedAt = Date.now();
-  d.attendance.syncedFrom = degreeDocs.map((doc) => doc.name).slice(0, 3);
-  const payload = attendancePayload();
-  audit('attendance.sync', `Curriculum synced from ${d.attendance.syncedFrom[0]} · ${payload.subjects.length} subjects`, actor(user));
-  activity('attendance', `Subjects synced from ${d.attendance.syncedFrom[0]}`, 'attendance');
-  notify({
+  const syncedFrom = degreeDocs.map((doc) => doc.name).slice(0, 3);
+  if (stuCtx.kind === 'live') {
+    d.attendance.syncedAt = Date.now();
+    d.attendance.syncedFrom = syncedFrom;
+  } else {
+    stuCtx.ws.syncedAt = Date.now();
+    stuCtx.ws.syncedFrom = syncedFrom;
+  }
+  const payload = attendancePayloadFor(stuCtx);
+  audit('attendance.sync', `Curriculum synced from ${syncedFrom[0]} · ${payload.subjects.length} subjects`, actor(user));
+  pushActivityFor(stuCtx, 'attendance', `Subjects synced from ${syncedFrom[0]}`, 'attendance');
+  pushNotificationFor(stuCtx, {
     title: 'Subjects synced',
-    body: `${payload.subjects.length} subjects extracted from ${d.attendance.syncedFrom[0]} (${d.attendance.degree} · ${d.attendance.semester}).`,
+    body: `${payload.subjects.length} subjects extracted from ${syncedFrom[0]} (${payload.degree} · ${payload.semester}).`,
     tone: 'success', icon: 'sync', kind: 'attendance',
   });
   saveDb();
-  sendJson(res, 200, { ok: true, message: `Extracted ${payload.subjects.length} subjects from ${d.attendance.syncedFrom[0]}.`, attendance: payload });
+  sendJson(res, 200, { ok: true, message: `Extracted ${payload.subjects.length} subjects from ${syncedFrom[0]}.`, attendance: payload });
 });
 
 /* ---- documents & APAAR ---- */
 
 route('GET', '/api/documents', ({ res, user }) => {
   requireUser(user, ['student', 'admin']);
-  sendJson(res, 200, documentsPayload());
+  const stuCtx = user.role === 'student' ? studentContextForUser(user) : studentContextForUser(null);
+  sendJson(res, 200, documentsPayloadFor(stuCtx));
 });
 
 const ALLOWED_EXT = ['pdf', 'png', 'jpg', 'jpeg'];
@@ -1069,7 +1550,7 @@ function validateDocumentMatch(fileName, category, ext, buf) {
 route('POST', '/api/documents', async ({ req, res, user }) => {
   requireUser(user, ['student', 'admin']);
   const body = await jsonBody(req);
-  const d = getDb();
+  const stuCtx = user.role === 'student' ? studentContextForUser(user) : studentContextForUser(null);
   const files = Array.isArray(body.files) ? body.files : [];
   if (!files.length) throw new ApiError(400, 'NO_FILES', 'Select at least one document to upload.');
   if (files.length > 6) throw new ApiError(400, 'TOO_MANY_FILES', 'Upload up to 6 documents at a time.');
@@ -1098,33 +1579,33 @@ route('POST', '/api/documents', async ({ req, res, user }) => {
       id, name: p.name, category: p.category, size: p.buf.length, mime: p.mime,
       uploadedAt: Date.now(), status: 'verified', source: 'upload', storedName,
     };
-    d.documents.push(doc);
+    stuCtx.documents.push(doc);
     uploaded.push(doc);
     audit('doc.upload', `Uploaded ${p.name} · category ${p.category}`, actor(user));
-    activity('vault', `Uploaded ${p.name}`, 'vault');
+    pushActivityFor(stuCtx, 'vault', `Uploaded ${p.name}`, 'vault');
   }
-  notify({
+  pushNotificationFor(stuCtx, {
     title: uploaded.length === 1 ? 'Document verified' : `${uploaded.length} documents verified`,
     body: `${uploaded.map((u) => u.name).join(', ')} ${uploaded.length === 1 ? 'was' : 'were'} stored privately and linked to your credential.`,
     tone: 'success', icon: 'folder_managed', kind: 'vault',
   });
   saveDb();
-  sendJson(res, 200, { ok: true, uploaded: uploaded.map((u) => ({ id: u.id, name: u.name, category: u.category })), ...documentsPayload() });
+  sendJson(res, 200, { ok: true, uploaded: uploaded.map((u) => ({ id: u.id, name: u.name, category: u.category })), ...documentsPayloadFor(stuCtx) });
 });
 
 route('DELETE', '/api/documents/:id', ({ res, user, params }) => {
   requireUser(user, ['student', 'admin']);
-  const d = getDb();
-  const idx = d.documents.findIndex((x) => x.id === params.id);
+  const stuCtx = user.role === 'student' ? studentContextForUser(user) : studentContextForUser(null);
+  const idx = stuCtx.documents.findIndex((x) => x.id === params.id);
   if (idx === -1) throw new ApiError(404, 'DOCUMENT_NOT_FOUND', 'Document not found.');
-  const [doc] = d.documents.splice(idx, 1);
+  const [doc] = stuCtx.documents.splice(idx, 1);
   if (doc.storedName) {
     try { fs.rmSync(path.join(UPLOAD_DIR, doc.storedName), { force: true }); } catch (_) { /* ignore */ }
   }
   audit('doc.delete', `Removed ${doc.name} from the vault`, actor(user));
-  activity('vault', `Removed ${doc.name}`, 'vault');
+  pushActivityFor(stuCtx, 'vault', `Removed ${doc.name}`, 'vault');
   saveDb();
-  sendJson(res, 200, { ok: true, ...documentsPayload() });
+  sendJson(res, 200, { ok: true, ...documentsPayloadFor(stuCtx) });
 });
 
 function docUrlSignature(docId, exp, grant) {
@@ -1134,9 +1615,9 @@ function docUrlSignature(docId, exp, grant) {
 
 route('POST', '/api/documents/:id/download', ({ res, user, params }) => {
   requireUser(user, ['student', 'admin']);
-  const d = getDb();
-  const doc = d.documents.find((x) => x.id === params.id);
-  if (!doc) throw new ApiError(404, 'DOCUMENT_NOT_FOUND', 'Document not found.');
+  const found = findDocumentById(params.id, user);
+  if (!found) throw new ApiError(404, 'DOCUMENT_NOT_FOUND', 'Document not found.');
+  const doc = found.doc;
   const exp = Math.floor(Date.now() / 1000) + 120;
   const grant = `${user.role}:${user.id}`;
   const sig = docUrlSignature(doc.id, exp, grant);
@@ -1149,9 +1630,9 @@ route('POST', '/api/documents/:id/download', ({ res, user, params }) => {
 });
 
 route('GET', '/api/documents/:id/file', ({ res, params, query }) => {
-  const d = getDb();
-  const doc = d.documents.find((x) => x.id === params.id);
-  if (!doc) throw new ApiError(404, 'DOCUMENT_NOT_FOUND', 'Document not found.');
+  const found = findDocumentById(params.id, null);
+  if (!found) throw new ApiError(404, 'DOCUMENT_NOT_FOUND', 'Document not found.');
+  const doc = found.doc;
   const exp = Number(query.exp);
   const grant = String(query.grant || '');
   const sig = String(query.sig || '');
@@ -1181,29 +1662,37 @@ route('POST', '/api/apaar/link', async ({ req, res, user }) => {
   const body = await jsonBody(req);
   if (body.consent !== true) throw new ApiError(400, 'CONSENT_REQUIRED', 'Explicit consent is required to link APAAR via DigiLocker (simulated).');
   const d = getDb();
-  if (d.student.apaar.linked) {
-    sendJson(res, 200, { ok: true, alreadyLinked: true, ...documentsPayload() });
+  const stuCtx = studentContextForUser(user);
+  if (stuCtx.apaar.linked) {
+    if (!stuCtx.apaar.enc) {
+      const generated = `${crypto.randomInt(1000, 10000)}-${crypto.randomInt(1000, 10000)}-${crypto.randomInt(1000, 10000)}`;
+      stuCtx.apaar.enc = encryptSecret(generated, d.secrets.apaarKey);
+      saveDb();
+    }
+    sendJson(res, 200, { ok: true, alreadyLinked: true, ...documentsPayloadFor(stuCtx) });
     return;
   }
-  d.student.apaar.linked = true;
-  d.student.apaar.lastSyncedAt = Date.now();
-  d.student.apaar.provider = 'DigiLocker (simulated consent)';
-  if (!d.documents.some((doc) => doc.category === 'govt_id_apaar')) {
+  const generated = `${crypto.randomInt(1000, 10000)}-${crypto.randomInt(1000, 10000)}-${crypto.randomInt(1000, 10000)}`;
+  stuCtx.apaar.linked = true;
+  stuCtx.apaar.enc = encryptSecret(generated, d.secrets.apaarKey);
+  stuCtx.apaar.lastSyncedAt = Date.now();
+  stuCtx.apaar.provider = 'DigiLocker (simulated consent)';
+  if (!stuCtx.documents.some((doc) => doc.category === 'govt_id_apaar')) {
     const doc = {
       id: `doc_${nextSeq('document', 100)}`, name: 'APAAR / DigiLocker Credential.pdf', category: 'govt_id_apaar',
       size: 96420, mime: 'application/pdf', uploadedAt: Date.now(), status: 'verified', source: 'digilocker', storedName: null,
     };
-    d.documents.push(doc);
-    activity('vault', 'APAAR credential fetched via DigiLocker (simulated)', 'vault');
+    stuCtx.documents.push(doc);
+    pushActivityFor(stuCtx, 'vault', 'APAAR credential fetched via DigiLocker (simulated)', 'vault');
   }
   audit('apaar.link', 'APAAR linked via DigiLocker simulated consent · identifier masked in audit', actor(user));
-  notify({
+  pushNotificationFor(stuCtx, {
     title: 'APAAR linked via DigiLocker',
     body: 'Your APAAR ID is now linked. In this local demo the DigiLocker consent flow is simulated — no data leaves your machine.',
     tone: 'success', icon: 'verified_user', kind: 'vault',
   });
   saveDb();
-  sendJson(res, 200, { ok: true, simulated: true, ...documentsPayload() });
+  sendJson(res, 200, { ok: true, simulated: true, ...documentsPayloadFor(stuCtx) });
 });
 
 /* ---- ledger & payments ---- */
@@ -1552,11 +2041,10 @@ function buildBillPayload(target) {
 }
 
 function findTargetForLedgerRead(user, idOrMe) {
-  const d = getDb();
   if (user.role === 'student') {
-    const t = resolveStudent(idOrMe || 'me', user);
-    if (!t || t.kind !== 'live') throw new ApiError(403, 'FORBIDDEN', 'Students can only view their own ledger.');
-    return t;
+    const own = ledgerTargetForUser(user);
+    if (!idOrMe || idOrMe === 'me' || idOrMe === own.id || idOrMe === own.roll) return own;
+    throw new ApiError(403, 'FORBIDDEN', 'Students can only view their own ledger.');
   }
   if (user.role === 'admin' || user.role === 'canteen') {
     const t = resolveStudent(idOrMe || 'me', user);
@@ -1643,15 +2131,19 @@ route('GET', '/api/receipts/:id/pdf', ({ res, user, params }) => {
   let receipt = null;
   let owner = null;
   const liveR = d.ledger.receipts.find((r) => r.id === params.id || r.number === params.id);
-  if (liveR) { receipt = liveR; owner = 'live'; }
+  let ownerId = null;
+  if (liveR) { receipt = liveR; owner = 'live'; ownerId = d.student.id; }
   if (!receipt) {
     for (const c of d.cohort) {
       const r = (c.ledger?.receipts || []).find((x) => x.id === params.id || x.number === params.id);
-      if (r) { receipt = r; owner = 'cohort'; break; }
+      if (r) { receipt = r; owner = 'cohort'; ownerId = c.id; break; }
     }
   }
   if (!receipt) throw new ApiError(404, 'RECEIPT_NOT_FOUND', 'Receipt not found.');
-  if (user.role === 'student' && owner !== 'live') throw new ApiError(403, 'FORBIDDEN', 'You can only download your own receipts.');
+  if (user.role === 'student') {
+    const own = ledgerTargetForUser(user);
+    if (ownerId !== own.id) throw new ApiError(403, 'FORBIDDEN', 'You can only download your own receipts.');
+  }
   const lines = [
     '**Payment Receipt**',
     '',
@@ -1783,6 +2275,7 @@ route('GET', '/api/admin/dashboard', ({ res, user }) => {
     notices: d.notices.slice(0, 3),
     audit_chain: verifyAuditChain(),
     attendance_overview: att.overall,
+    qrPublicKey: { alg: 'EdDSA', kid: d.keys.kid, fingerprint: d.keys.fingerprint },
   });
 });
 
@@ -1853,8 +2346,8 @@ route('POST', '/api/admin/students', async ({ req, res, user }) => {
 
 route('PUT', '/api/admin/students/:id', async ({ req, res, user, params }) => {
   requireUser(user, ['admin']);
-  if (!d.student.placeholder && params.id === d.student.id) throw new ApiError(400, 'LIVE_RECORD', 'The live student record is synced from the modules and cannot be edited here.');
   const d = getDb();
+  if (!d.student.placeholder && params.id === d.student.id) throw new ApiError(400, 'LIVE_RECORD', 'The live student record is synced from the modules and cannot be edited here.');
   const st = d.cohort.find((s) => s.id === params.id);
   if (!st) throw new ApiError(404, 'STUDENT_NOT_FOUND', 'Student not found.');
   const body = await jsonBody(req);

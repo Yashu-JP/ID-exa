@@ -97,8 +97,13 @@
   wirePwToggle('pwToggle', password);
   wirePwToggle('suPwToggle', suPassword);
 
+  // Warn clearly if opened directly from disk instead of the Node server
+  if (location.protocol === 'file:') {
+    showErr(authFeedback, 'Open this app through the running server at http://localhost:4173/app/index.html (not directly as a file:// page).');
+  }
+
   // Load institution profile & departments
-  DS.api('/api/public/institution').then((inst) => {
+  DS.api('/api/public/institution', { allow401: true }).then((inst) => {
     if (instEl && inst && inst.name && inst.name !== 'Your Institution') {
       instEl.textContent = inst.name;
     }
@@ -188,7 +193,7 @@
     if (!id || !pw) { showErr(authFeedback, 'Enter both your email (or roll number) and password.'); return; }
     DS.setBusy(loginBtn, true);
     try {
-      const data = await DS.api('/api/auth/login', { method: 'POST', body: { identifier: id, password: pw } });
+      const data = await DS.api('/api/auth/login', { method: 'POST', body: { identifier: id, password: pw }, allow401: true });
       DS.toast(`Welcome back, ${data.user.name.split(' ')[0]}`, 'success', 'verified_user');
       setTimeout(() => location.replace(data.redirectUrl || data.user.home || '/app/dashboard.html'), 250);
     } catch (err) {
@@ -225,6 +230,7 @@
       const data = await DS.api('/api/auth/signup', {
         method: 'POST',
         body: { name, email, roll, deptCode: suDept.value, year: suYear.value, password: pw, confirmPassword: confirm },
+        allow401: true,
       });
       DS.setBusy(signupBtn, false);
       DS.toast('Account created! Verify your email to continue.', 'success', 'mark_email_read');
@@ -246,7 +252,7 @@
     if (code.length !== 6) { showErr(verifyFeedback, 'Enter the 6-digit verification code.'); return; }
     DS.setBusy(verifyBtn, true);
     try {
-      const data = await DS.api('/api/auth/verify-email', { method: 'POST', body: { email: pendingEmail, code } });
+      const data = await DS.api('/api/auth/verify-email', { method: 'POST', body: { email: pendingEmail, code }, allow401: true });
       DS.toast('Email verified! Opening your dashboard…', 'success', 'verified');
       setTimeout(() => location.replace(data.redirectUrl || '/app/dashboard.html'), 250);
     } catch (err) {
@@ -260,7 +266,7 @@
     if (!pendingEmail || resendBtn.disabled) return;
     clearErr(verifyFeedback);
     try {
-      const data = await DS.api('/api/auth/resend-verification', { method: 'POST', body: { email: pendingEmail } });
+      const data = await DS.api('/api/auth/resend-verification', { method: 'POST', body: { email: pendingEmail }, allow401: true });
       if (data.alreadyVerified) {
         DS.toast(data.message, 'success');
         setMode('signin');

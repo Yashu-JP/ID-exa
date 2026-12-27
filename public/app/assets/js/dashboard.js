@@ -26,7 +26,11 @@
     return '<span class="tag">Scheduled</span>';
   }
 
+  let currentUser = user;
+  let lastProfile = null;
+
   function renderHero(profile, summary) {
+    lastProfile = profile;
     const initials = profile.initials || DS.initials(profile.name);
     const avatar = profile.photo
       ? `<span class="avatar"><img src="${DS.esc(profile.photo)}" alt=""></span>`
@@ -45,13 +49,30 @@
             <span class="hero-dept">${DS.esc(profile.department_code)} · ${DS.esc(profile.year)}</span>
           </div>
         </div>
-        <a href="digital-id.html" class="btn glass sm icon-only" aria-label="Open Digital ID">${DS.icon('qr_code_2')}</a>
+        <button type="button" class="btn glass sm icon-only" id="dashEditProfileBtn" aria-label="Edit profile" title="Edit profile">${DS.icon('edit')}</button>
+        <a href="digital-id.html" class="btn glass sm icon-only" aria-label="Open Digital ID" title="Open Digital ID">${DS.icon('qr_code_2')}</a>
       </div>
       <div class="hero-meta-row">
-        <div class="hero-meta"><span>Programme</span><b>${DS.esc(profile.degree)} · ${DS.esc(profile.semester.replace('Semester ', 'Sem '))}</b></div>
+        <div class="hero-meta"><span>Programme</span><b>${DS.esc(profile.degree)} · ${DS.esc((profile.semester || '').replace('Semester ', 'Sem '))}</b></div>
         <div class="hero-meta"><span>Attendance</span><b>${summary.attendancePct}% · ${summary.safeBunks > 0 ? `${summary.safeBunks} safe bunks` : 'recovery mode'}</b></div>
         <div class="hero-meta"><span>Cafe dues</span><b>${summary.dues > 0 ? DS.fmtMoney(summary.dues) : 'All settled'}</b></div>
       </div>`;
+    const editBtn = $('dashEditProfileBtn');
+    if (editBtn) {
+      editBtn.addEventListener('click', () => {
+        DS.openEditProfile({
+          profile: lastProfile,
+          onSaved: (data) => {
+            currentUser = { ...currentUser, name: data.profile.name, initials: data.profile.initials };
+            DS.mountChrome(currentUser, { active: 'dashboard' });
+            renderHero(data.profile, data.summary);
+            paintDate();
+            $('greeting').textContent = `${new Date().getHours() < 12 ? 'Good morning' : new Date().getHours() < 17 ? 'Good afternoon' : 'Good evening'}, ${currentUser.name.split(' ')[0]}`;
+            $('dashSub').textContent = `${data.profile.institution} · ${data.profile.degree} ${data.profile.semester}`;
+          },
+        });
+      });
+    }
   }
 
   function renderModules(profile, summary) {

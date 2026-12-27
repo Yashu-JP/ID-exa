@@ -517,15 +517,61 @@ function buildStudentUserFromEnv() {
   return { email, password, name };
 }
 
+function generateUniqueRoll(d, prefix = 'STU') {
+  const taken = new Set();
+  if (d.student && d.student.roll_number) taken.add(String(d.student.roll_number).toUpperCase());
+  for (const c of d.cohort || []) {
+    if (c.roll) taken.add(String(c.roll).toUpperCase());
+  }
+  for (const u of d.users || []) {
+    for (const id of u.identifiers || []) {
+      if (id && !id.includes('@')) taken.add(String(id).toUpperCase());
+    }
+  }
+  let n = 1;
+  while (taken.has(`${prefix}${String(n).padStart(3, '0')}`)) n++;
+  return `${prefix}${String(n).padStart(3, '0')}`;
+}
+
+export function ensureCohortWorkspace(st, d = getDb()) {
+  if (!st.ledger) st.ledger = { entries: [], receipts: [] };
+  if (!st.workspace) st.workspace = {};
+  const ws = st.workspace;
+  if (ws.phone === undefined) ws.phone = '';
+  if (ws.photo === undefined) ws.photo = null;
+  if (ws.blood_group === undefined) ws.blood_group = '';
+  if (ws.mentor === undefined) ws.mentor = '';
+  if (ws.dob === undefined) ws.dob = '';
+  if (ws.gender === undefined) ws.gender = '';
+  if (ws.address === undefined) ws.address = '';
+  if (ws.guardian_name === undefined) ws.guardian_name = '';
+  if (ws.guardian_phone === undefined) ws.guardian_phone = '';
+  if (ws.bio === undefined) ws.bio = '';
+  if (!ws.degree) ws.degree = 'B.Tech';
+  if (!ws.semester) ws.semester = d.settings.currentSemester || 'Semester I';
+  if (!ws.valid_till) ws.valid_till = '31 May 2028';
+  if (!ws.issued_on) {
+    ws.issued_on = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+  }
+  if (!Array.isArray(ws.subjects)) ws.subjects = [];
+  if (!ws.timetable) ws.timetable = buildEmptyTimetable();
+  if (!Array.isArray(ws.documents)) ws.documents = [];
+  if (!Array.isArray(ws.notifications)) ws.notifications = [];
+  if (!Array.isArray(ws.activity)) ws.activity = [];
+  if (!ws.apaar) ws.apaar = { linked: false, enc: null, lastSyncedAt: null, provider: null };
+  return ws;
+}
+
 /**
  * Idempotently ensure the configured student account from .env exists
+ * and repair duplicate user IDs / colliding identifiers / missing cohort workspaces
  * without overwriting any existing admin/student records.
  */
 export function ensureConfiguredAccounts() {
   const d = getDb();
   let changed = false;
 
-  // Deduplicate any duplicate user IDs (preserves all accounts safely)
+  // 1. Deduplicate any duplicate user IDs
   const seenIds = new Set();
   for (const user of d.users) {
     if (seenIds.has(user.id)) {
@@ -539,11 +585,66 @@ export function ensureConfiguredAccounts() {
     seenIds.add(user.id);
   }
 
+  // 2. Deduplicate colliding login identifiers across different user accounts.
+  //    The primary live student (d.student.user_id) and admin keep their identifiers first.
+  const ownerPriority = (u) => {
+    if (u.id === 'u_admin' || u.role === 'admin') return 0;
+    if (d.student && u.id === d.student.user_id) return 1;
+    if (u.studentId) return 2;
+    return 3;
+  };
+  const sortedUsers = [...d.users].sort((a, b) => ownerPriority(a) - ownerPriority(b));
+  const claimedIds = new Set();
+  for (const user of sortedUsers) {
+    if (!Array.isArray(user.identifiers)) { user.identifiers = []; changed = true; }
+    const nextIds = [];
+    for (const raw of user.identifiers) {
+      const norm = String(raw || '').trim().toLowerCase();
+      if (!norm) continue;
+      if (claimedIds.has(norm)) {
+        changed = true;
+        continue;
+      }
+      claimedIds.add(norm);
+      nextIds.push(norm);
+    }
+    if (nextIds.length !== user.identifiers.length) {
+      user.identifiers = nextIds;
+      changed = true;
+    }
+  }
+
+  // 3. Ensure every cohort student linked to a user has a full isolated workspace
+  for (const c of d.cohort) {
+    if (c.ownerUserId) {
+      const before = JSON.stringify(c.workspace || null);
+      ensureCohortWorkspace(c, d);
+      if (JSON.stringify(c.workspace) !== before) changed = true;
+      // Make sure the owning user points to this cohort record
+      const owner = d.users.find((u) => u.id === c.ownerUserId);
+      if (owner && !owner.studentId) {
+        owner.studentId = c.id;
+        changed = true;
+      }
+      // Make sure the owning user's identifiers include their cohort roll (if unclaimed)
+      if (owner && c.roll) {
+        const rollNorm = c.roll.toLowerCase();
+        if (!owner.identifiers.includes(rollNorm) && !claimedIds.has(rollNorm)) {
+          owner.identifiers.push(rollNorm);
+          claimedIds.add(rollNorm);
+          changed = true;
+        }
+      }
+    }
+  }
+
+  // 4. Ensure configured student account from .env exists with a UNIQUE roll & workspace
   const stuCfg = buildStudentUserFromEnv();
   if (stuCfg) {
     let u = d.users.find((x) => (x.identifiers || []).some((id) => id.toLowerCase() === stuCfg.email));
     if (!u) {
-      const roll = d.student && !d.student.placeholder && d.student.roll_number ? d.student.roll_number : 'STU001';
+      const hasLiveOwner = d.student && !d.student.placeholder && d.student.user_id && d.users.some((x) => x.id === d.student.user_id);
+      const roll = hasLiveOwner ? generateUniqueRoll(d, 'STU') : (d.student && !d.student.placeholder && d.student.roll_number ? d.student.roll_number : 'STU001');
       const newId = d.users.some((x) => x.id === 'u_student') ? slugId('u') : 'u_student';
       u = {
         id: newId,
@@ -556,18 +657,22 @@ export function ensureConfiguredAccounts() {
         core: true,
       };
       d.users.push(u);
+      claimedIds.add(stuCfg.email);
+      claimedIds.add(roll.toLowerCase());
       changed = true;
     } else if (u.emailVerified === undefined) {
       u.emailVerified = true;
       changed = true;
     }
+
     if (!d.student || d.student.placeholder) {
+      const roll = (u.identifiers || []).find((x) => x && !x.includes('@'))?.toUpperCase() || generateUniqueRoll(d, 'STU');
       d.student = {
         id: 'stu_001',
         placeholder: false,
         user_id: u.id,
         name: u.name,
-        roll_number: 'STU001',
+        roll_number: roll,
         year: 'First Year',
         semester: d.settings.currentSemester || 'Semester I',
         department_code: 'CSE',
@@ -589,8 +694,73 @@ export function ensureConfiguredAccounts() {
         },
       };
       changed = true;
+    } else if (u.id !== d.student.user_id) {
+      // Configured student is a distinct student from the primary live record:
+      // ensure they have their own isolated cohort student record & unique roll.
+      let c = d.cohort.find((s) => s.ownerUserId === u.id || s.id === u.studentId);
+      if (!c) {
+        const existingRoll = (u.identifiers || []).find((x) => x && !x.includes('@'));
+        const roll = existingRoll ? existingRoll.toUpperCase() : generateUniqueRoll(d, 'STU');
+        const stuId = `coh_${nextSeq('student', 1)}`;
+        c = {
+          id: stuId,
+          ownerUserId: u.id,
+          name: u.name,
+          roll,
+          deptCode: 'CSE',
+          deptName: 'Computer Science & Engineering',
+          year: 'First Year',
+          email: stuCfg.email,
+          attendancePct: 0,
+          dues: 0,
+          openingDues: 0,
+          joinedAt: Date.now(),
+          ledger: { entries: [], receipts: [] },
+        };
+        ensureCohortWorkspace(c, d);
+        d.cohort.push(c);
+        u.studentId = stuId;
+        if (!u.identifiers.includes(roll.toLowerCase())) u.identifiers.push(roll.toLowerCase());
+        changed = true;
+      } else {
+        ensureCohortWorkspace(c, d);
+        if (!u.studentId) { u.studentId = c.id; changed = true; }
+      }
     }
   }
+
+  // 5. Ensure any other non-live student account also has a cohort workspace
+  for (const user of d.users) {
+    if (user.role !== 'student') continue;
+    if (d.student && user.id === d.student.user_id) continue;
+    let c = d.cohort.find((s) => s.ownerUserId === user.id || s.id === user.studentId);
+    if (!c) {
+      const email = (user.identifiers || []).find((x) => x.includes('@')) || '';
+      const roll = generateUniqueRoll(d, 'STU');
+      const stuId = `coh_${nextSeq('student', 1)}`;
+      c = {
+        id: stuId,
+        ownerUserId: user.id,
+        name: user.name,
+        roll,
+        deptCode: 'CSE',
+        deptName: 'Computer Science & Engineering',
+        year: 'First Year',
+        email,
+        attendancePct: 0,
+        dues: 0,
+        openingDues: 0,
+        joinedAt: Date.now(),
+        ledger: { entries: [], receipts: [] },
+      };
+      ensureCohortWorkspace(c, d);
+      d.cohort.push(c);
+      user.studentId = stuId;
+      if (!user.identifiers.includes(roll.toLowerCase())) user.identifiers.push(roll.toLowerCase());
+      changed = true;
+    }
+  }
+
   if (changed) saveDb();
   return changed;
 }
