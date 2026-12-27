@@ -1,0 +1,28 @@
+{
+  "name": "digital-smart-id",
+  "version": "1.0.0",
+  "private": true,
+  "description": "DIGITAL SMART ID — unified campus identity platform: signed QR Digital ID, bunk manager, document vault with APAAR, cafe ledger, verifier console, canteen POS and admin console. Zero-dependency Node backend + static frontend, persisted to Supabase Postgres.",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node server/server.mjs",
+    "dev": "node --watch server/server.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "test": "node scripts/smoke.mjs"
+  },
+  "keywords": [
+    "digital-id",
+    "ed25519",
+    "qr",
+    "attendance",
+    "apaar",
+    "digilocker",
+    "canteen",
+    "supabase",
+    "rbac"
+  ],
+  "license": "MIT"
+}

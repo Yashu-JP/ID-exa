@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="daylight">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0B1830">
+  <title>Sign in · DIGITAL SMART ID</title>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('dsid-theme')||'daylight'}catch(e){}</script>
+  <link rel="stylesheet" href="assets/css/theme.css">
+  <link rel="stylesheet" href="assets/css/ui.css">
+  <link rel="stylesheet" href="assets/css/pages.css">
+</head>
+<body>
+  <div class="app" id="app">
+    <div class="login-top">
+      <span class="login-chip"><i class="dot-live"></i>Aurora Institute of Technology</span>
+      <button type="button" class="theme-pill" id="loginThemeBtn" aria-label="Switch colour grade"><span class="icon" data-theme-icon>dark_mode</span><span data-theme-label>Midnight</span></button>
+    </div>
+
+    <section class="login-hero enter" aria-label="DIGITAL SMART ID">
+      <div class="brand-row">
+        <span class="brand-mark"><span class="icon fill">badge</span></span>
+        <span><b>DIGITAL SMART ID</b><span>Unified campus identity platform</span></span>
+      </div>
+      <div class="login-eyebrow">One identity · Every campus moment</div>
+      <h1 class="login-title">Your campus,<br><em>sealed in colour.</em></h1>
+      <p class="login-sub">Digital ID with signed QR, bunk planner, document vault with APAAR and a running cafe ledger — in one beautiful app.</p>
+      <div class="login-badges">
+        <span class="tag glass">Ed25519 QR</span>
+        <span class="tag glass">AES-256 vault</span>
+        <span class="tag glass">4 roles</span>
+      </div>
+      <div class="login-ring" aria-hidden="true"><span class="icon fill">fingerprint</span></div>
+    </section>
+
+    <section class="login-card enter-2" aria-label="Sign in">
+      <div class="login-card-head">
+        <div>
+          <h2>Sign in</h2>
+          <p>Use your institutional email or roll number.</p>
+        </div>
+        <span class="bubble indigo sm"><span class="icon">lock</span></span>
+      </div>
+      <form class="login-form" id="loginForm" novalidate>
+        <div class="field">
+          <label for="identifier">Institutional email or roll number</label>
+          <div class="input-wrap">
+            <span class="icon">alternate_email</span>
+            <input class="input" id="identifier" name="identifier" type="text" autocomplete="username" placeholder="aarav.sharma@aurora.edu.in" required>
+          </div>
+        </div>
+        <div class="field">
+          <label for="password">Password <button type="button" class="link small" id="fillDemoBtn" style="font-weight:600">Use student demo</button></label>
+          <div class="input-wrap">
+            <span class="icon">key</span>
+            <input class="input" id="password" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required style="padding-right:44px">
+            <button type="button" class="trail" id="pwToggle" aria-label="Show password"><span class="icon">visibility</span></button>
+          </div>
+        </div>
+        <div class="login-error" id="authFeedback" hidden role="alert"></div>
+        <button type="submit" class="btn primary lg block" id="loginBtn">
+          <span class="icon">login</span><span>Continue securely</span>
+        </button>
+      </form>
+      <div class="login-divider">or explore a demo role</div>
+      <div class="demo-roles" id="demoRoles">
+        <button type="button" class="demo-role" data-role="student">
+          <span class="bubble indigo"><span class="icon">school</span></span>
+          <span class="grow"><b>Student</b><span>Aarav · AIT22CS042</span></span>
+        </button>
+        <button type="button" class="demo-role" data-role="faculty">
+          <span class="bubble teal"><span class="icon">qr_code_scanner</span></span>
+          <span class="grow"><b>Faculty</b><span>Verifier console</span></span>
+        </button>
+        <button type="button" class="demo-role" data-role="canteen">
+          <span class="bubble amber"><span class="icon">point_of_sale</span></span>
+          <span class="grow"><b>Canteen staff</b><span>Counter POS</span></span>
+        </button>
+        <button type="button" class="demo-role" data-role="admin">
+          <span class="bubble rose"><span class="icon">admin_panel_settings</span></span>
+          <span class="grow"><b>Administrator</b><span>Registrar console</span></span>
+        </button>
+      </div>
+      <p class="hint" style="text-align:center">Demo sign-in skips typing — each role opens its own workspace. No API keys or external services are used.</p>
+    </section>
+
+    <footer class="login-foot">
+      <b>Role-based access</b> · Ed25519 signed credentials · PBKDF2 passwords<br>
+      Local simulation backend — DigiLocker &amp; UPI are simulated on this machine.
+    </footer>
+  </div>
+
+  <script src="assets/js/app.js"></script>
+  <script src="assets/js/login.js"></script>
+</body>
+</html>

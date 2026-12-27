@@ -1,0 +1,1770 @@
+#!/usr/bin/env node
+/* ------------------------------------------------------------------
+   DIGITAL SMART ID — local simulation backend
+   Zero-dependency Node.js HTTP server:
+     • serves the color-graded mobile web app from /public
+     • exposes a REST API under /api/* (RBAC, sessions, audit trail)
+     • signs short-lived QR credentials with real Ed25519 keys
+     • stores uploaded documents privately + issues signed URLs
+   Run:  node server/server.mjs       →  http://localhost:4173
+   ------------------------------------------------------------------ */
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+import {
+  getDb, loadDb, saveDb, resetDb, DATA_DIR, UPLOAD_DIR,
+  hashPassword, verifyPassword, audit, verifyAuditChain, activity, notify,
+  nextSeq, slugId, categories, categoryLabel, DEPARTMENTS, ROLE_LABELS,
+  attendancePayload, computeSubject, overall, ledgerSummary, liveLedgerPayload, liveBalance,
+  cohortBalance, totalCanteenDues, belowThresholdCount, listStudents, getApaarPlain, apaarPublic, maskApaar,
+  documentsPayload, placeholderDocumentBuffer, round2, DAY, HOUR, MIN,
+} from './lib/store.mjs';
+import { signToken, verifyToken } from './lib/credential.mjs';
+import { makeSimplePdf } from './lib/pdf.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
+const PORT = Number(process.env.PORT || 4173);
+const HOST = process.env.HOST || '127.0.0.1';
+
+const ROLE_HOME = {
+  student: '/app/dashboard.html',
+  faculty: '/app/scanner.html',
+  canteen: '/app/canteen.html',
+  admin: '/app/admin.html',
+};
+
+const ROLE_ROUTES = ROLE_HOME; // documented alias
+const COOKIE = 'dsid_sid';
+const SESSION_TTL = 7 * DAY;
+
+/* ----------------------------- helpers ----------------------------- */
+
+class ApiError extends Error {
+  constructor(status, code, message, extra = {}) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.extra = extra;
+  }
+}
+
+function send(res, status, data, headers = {}) {
+  const body = Buffer.isBuffer(data) ? data : Buffer.from(typeof data === 'string' ? data : JSON.stringify(data));
+  res.writeHead(status, {
+    'Content-Length': body.length,
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Cache-Control': 'no-store',
+    ...headers,
+  });
+  res.end(body);
+}
+
+function sendJson(res, status, data, headers = {}) {
+  send(res, status, JSON.stringify(data), { 'Content-Type': 'application/json; charset=utf-8', ...headers });
+}
+
+function readBody(req, limit = 16 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) {
+        reject(new ApiError(413, 'PAYLOAD_TOO_LARGE', 'Request body is too large.'));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function jsonBody(req) {
+  const raw = await readBody(req);
+  if (!raw.length) return {};
+  try {
+    const parsed = JSON.parse(raw.toString('utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (_) {
+    throw new ApiError(400, 'BAD_JSON', 'Request body must be valid JSON.');
+  }
+}
+
+function parseCookies(req) {
+  const out = {};
+  const header = req.headers.cookie || '';
+  header.split(';').forEach((part) => {
+    const idx = part.indexOf('=');
+    if (idx === -1) return;
+    out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+  });
+  return out;
+}
+
+function sessionCookie(sid, maxAgeSec) {
+  return `${COOKIE}=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAgeSec}`;
+}
+
+function getSession(req) {
+  const d = getDb();
+  const sid = parseCookies(req)[COOKIE];
+  if (!sid) return null;
+  const sess = d.sessions[sid];
+  if (!sess) return null;
+  if (Date.now() - sess.createdAt > SESSION_TTL) {
+    delete d.sessions[sid];
+    saveDb();
+    return null;
+  }
+  const user = d.users.find((u) => u.id === sess.userId);
+  if (!user) return null;
+  return { sid, user, sess };
+}
+
+function initialOf(name) {
+  const words = String(name || '')
+    .replace(/^(dr|mr|mrs|ms|prof|shri|smt)\.?\s+/i, '')
+    .split(/\s+/)
+    .filter(Boolean);
+  return (words[0]?.[0] || 'U').toUpperCase() + (words[1]?.[0] || '').toUpperCase();
+}
+
+function userPublic(u) {
+  return {
+    id: u.id,
+    role: u.role,
+    roleLabel: ROLE_LABELS[u.role] || u.role,
+    name: u.name,
+    title: u.title || '',
+    initials: initialOf(u.name),
+    email: (u.identifiers || []).find((x) => x.includes('@')) || u.identifiers?.[0] || '',
+    home: ROLE_HOME[u.role] || '/app/login.html',
+    core: !!u.core,
+  };
+}
+
+function requireUser(ctxOrUser, roles = null) {
+  // Accepts either the request context ({ user }) or a user object directly.
+  const user = ctxOrUser && Object.prototype.hasOwnProperty.call(ctxOrUser, 'user') ? ctxOrUser.user : ctxOrUser;
+  if (!user) throw new ApiError(401, 'UNAUTHENTICATED', 'Please sign in to continue.');
+  if (roles && !roles.includes(user.role)) {
+    throw new ApiError(403, 'FORBIDDEN', 'Your role does not have permission to perform this action.', { requiredRoles: roles });
+  }
+  return user;
+}
+
+function actor(user) {
+  return { actor: user ? user.name : 'Public verifier', role: user ? user.role : 'public' };
+}
+
+function str(v, max = 200) {
+  return String(v ?? '').trim().slice(0, max);
+}
+
+function originOf(req) {
+  const proto = (req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+  const host = req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`;
+  return `${proto}://${host}`;
+}
+
+function findUserByIdentifier(identifier) {
+  const d = getDb();
+  const q = String(identifier || '').trim().toLowerCase();
+  if (!q) return null;
+  return d.users.find((u) => (u.identifiers || []).some((id) => id.toLowerCase() === q)) || null;
+}
+
+function resolveStudent(idOrMe, user) {
+  const d = getDb();
+  let key = idOrMe;
+  if (!key || key === 'me') key = user && user.role === 'student' ? d.student.id : null;
+  if (!key) return null;
+  if (key === d.student.id || key === 'me' || key === d.student.roll_number) {
+    return { kind: 'live', id: d.student.id, name: d.student.name, roll: d.student.roll_number, ref: d.student };
+  }
+  const c = d.cohort.find((s) => s.id === key || s.roll === key);
+  if (c) return { kind: 'cohort', id: c.id, name: c.name, roll: c.roll, ref: c };
+  return null;
+}
+
+function cohortLedgerPayload(st) {
+  const d = getDb();
+  if (!st.ledger) st.ledger = { entries: [], receipts: [] };
+  const summary = ledgerSummary(st.ledger, st.dues || 0);
+  return { ...summary, cycle: d.ledger.cycle, student: { id: st.id, name: st.name, roll: st.roll } };
+}
+
+function ledgerPayloadForRef(target) {
+  if (target.kind === 'live') return liveLedgerPayload();
+  return cohortLedgerPayload(target.ref);
+}
+
+function ledgerBalanceForRef(target) {
+  return target.kind === 'live' ? liveBalance() : cohortBalance(target.ref);
+}
+
+function ledgerObjForRef(target) {
+  const d = getDb();
+  if (target.kind === 'live') return d.ledger;
+  if (!target.ref.ledger) target.ref.ledger = { entries: [], receipts: [] };
+  return target.ref.ledger;
+}
+
+function studentLookupRow(target, includeAttendance = true) {
+  if (target.kind === 'live') {
+    const row = listStudents().find((s) => s.kind === 'live');
+    if (!includeAttendance) delete row.attendancePct;
+    return row;
+  }
+  const s = target.ref;
+  const row = {
+    id: s.id, kind: 'cohort', name: s.name, roll: s.roll, deptCode: s.deptCode, deptName: s.deptName,
+    year: s.year, email: s.email, dues: cohortBalance(s),
+  };
+  if (includeAttendance) row.attendancePct = s.attendancePct;
+  return row;
+}
+
+function formatInr(n) {
+  return `₹${Number(n || 0).toFixed(2)}`;
+}
+
+function fmtDate(ts) {
+  return new Date(ts).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+function fmtDateTime(ts) {
+  return new Date(ts).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+/* ------------------------- attendance alerts ----------------------- */
+
+function notifyAttendanceRisk(subj, prevSubj) {
+  const d = getDb();
+  const T = d.settings.minAttendancePercent;
+  if (!(subj.status === 'risk' || subj.status === 'critical')) return;
+  if (prevSubj && prevSubj.status === subj.status && prevSubj.need === subj.need) return;
+  const already = d.notifications.some(
+    (n) => n.kind === 'attendance' && !n.read && n.body.includes(subj.code) && n.body.includes(`next ${subj.need}`),
+  );
+  if (already) return;
+  notify({
+    title: 'Low attendance alert',
+    body: `${subj.code} ${subj.name} is at ${subj.pct}% — attend the next ${subj.need} ${subj.need === 1 ? 'class' : 'classes'} to reach ${T}%.`,
+    tone: subj.status === 'critical' ? 'danger' : 'warn',
+    icon: 'warning',
+    kind: 'attendance',
+  });
+}
+
+/* --------------------------- QR / verify --------------------------- */
+
+function issueCredential({ user, scenario = 'valid', req }) {
+  const d = getDb();
+  const ttl = Math.min(600, Math.max(30, Number(d.settings.qrTtlSeconds) || 120));
+  const signed = signToken(d.keys, { ttlSec: ttl, scenario: scenario === 'expired' ? 'expired' : 'valid' });
+  const sub = scenario === 'unknown_subject' ? null : d.student.roll_number;
+  d.credentials[signed.jti] = {
+    jti: signed.jti,
+    sub,
+    scenario,
+    iat: signed.payload.iat,
+    exp: signed.payload.exp,
+    issuedBy: user.id,
+    createdAt: Date.now(),
+  };
+  // keep the registry small
+  const keys = Object.keys(d.credentials);
+  if (keys.length > 300) {
+    keys.sort((a, b) => d.credentials[a].createdAt - d.credentials[b].createdAt);
+    for (const k of keys.slice(0, keys.length - 300)) delete d.credentials[k];
+  }
+  saveDb();
+  const origin = originOf(req);
+  const verifyUrl = `${origin}/app/verify.html?t=${encodeURIComponent(signed.token)}`;
+  return {
+    token: signed.token,
+    qrData: verifyUrl,
+    verificationUrl: verifyUrl,
+    alg: signed.header.alg,
+    kid: signed.header.kid,
+    jti: signed.jti,
+    issuedAt: signed.issuedAt,
+    expiresAt: signed.expiresAt,
+    expiresIn: Math.max(0, Math.floor((signed.expiresAt - Date.now()) / 1000)),
+    ttl: ttl,
+    scenario,
+  };
+}
+
+function verifyCredentialToken({ token, user, req }) {
+  const d = getDb();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const result = verifyToken(d.keys, String(token || ''), nowSec);
+  const viewer = user
+    ? { role: user.role, name: user.name, label: ROLE_LABELS[user.role] || user.role, authenticated: true }
+    : { role: 'public', name: 'Public verifier', label: 'Public verifier', authenticated: false };
+
+  let cred = null;
+  let target = null;
+  let reason = result.reason;
+  let valid = false;
+
+  if (result.signatureValid && result.payload && result.payload.jti) {
+    cred = d.credentials[result.payload.jti] || null;
+    if (!cred) {
+      reason = 'UNKNOWN_TOKEN';
+      result.expired = false;
+    } else {
+      // registry expiry is authoritative
+      if (cred.exp <= nowSec) {
+        reason = 'EXPIRED';
+        result.expired = true;
+      } else if (result.ok) {
+        if (cred.sub === null || cred.scenario === 'unknown_subject') {
+          reason = 'NOT_REGISTERED';
+        } else {
+          target = resolveStudent(cred.sub, null);
+          if (!target || target.kind !== 'live') reason = 'NOT_REGISTERED';
+          else valid = !result.expired;
+        }
+      }
+    }
+  }
+
+  const messages = {
+    MALFORMED: 'This token is malformed and could not be decoded.',
+    UNSUPPORTED_ALG: 'The token uses an unsupported signature algorithm.',
+    UNKNOWN_KEY: 'The signing key is not recognised by this institution.',
+    BAD_SIGNATURE: 'Signature verification failed — the token has been altered or forged.',
+    EXPIRED: 'This credential has expired. Ask the student to refresh their QR code.',
+    NOT_YET_VALID: 'This credential is not valid yet. Check the device clock.',
+    UNKNOWN_TOKEN: 'The token was not issued by this institution registry.',
+    NOT_REGISTERED: 'No active student record matches this credential.',
+  };
+
+  const verifiedAt = Date.now();
+  const response = {
+    valid,
+    reason: valid ? null : reason,
+    message: valid ? 'Signature valid · credential active' : messages[reason] || 'Credential could not be verified.',
+    verifiedAt,
+    viewer,
+  };
+
+  if (valid && target) {
+    const docs = [...d.documents]
+      .filter((doc) => doc.status === 'verified')
+      .sort((a, b) => b.uploadedAt - a.uploadedAt);
+    const apaar = apaarPublic();
+    const parts = String(token).split('.');
+    const sig = parts[2] || '';
+    response.certificate = {
+      credentialId: result.payload.jti,
+      subject: {
+        name: d.student.name,
+        roll: d.student.roll_number,
+        photo: d.student.photo || null,
+        initials: initialOf(d.student.name),
+        department: d.student.department_name,
+        departmentCode: d.student.department_code,
+        year: d.student.year,
+        degree: d.student.degree,
+        institution: d.institution.name,
+        city: d.institution.city,
+        status: 'Active student',
+        validTill: d.student.valid_till,
+        bloodGroup: d.student.blood_group,
+      },
+      documents: docs.map((doc) => ({
+        name: doc.name, category: doc.category, category_label: categoryLabel(doc.category),
+        status: doc.status, uploadedAt: doc.uploadedAt, source: doc.source,
+      })),
+      documentsVerified: docs.length,
+      apaar: { linked: apaar.linked, masked: apaar.masked },
+      signature: {
+        alg: result.header.alg,
+        kid: result.header.kid,
+        fingerprint: d.keys.fingerprint,
+        signaturePreview: sig ? `${sig.slice(0, 14)}…${sig.slice(-10)}` : '',
+        checks: { signature: true, expiry: true, registry: true },
+      },
+      issuedAt: result.payload.iat * 1000,
+      expiresAt: result.payload.exp * 1000,
+      tokenPreview: `${parts[0].slice(0, 10)}…${parts[1].slice(0, 14)}…${sig.slice(0, 8)}…`,
+    };
+  } else if (result.payload && result.payload.exp) {
+    response.tokenTimes = { issuedAt: result.payload.iat * 1000, expiresAt: result.payload.exp * 1000 };
+  }
+  if (result.payload && (reason === 'EXPIRED' || reason === 'NOT_REGISTERED')) {
+    // show only the non-sensitive metadata needed to explain the failure
+    response.signatureValid = !!result.signatureValid;
+  }
+
+  // audit every scan attempt (success and failure)
+  let detail;
+  if (valid) detail = `Credential verified for ${d.student.roll_number} · signature valid · ${response.certificate.documentsVerified} documents`;
+  else if (reason === 'EXPIRED') detail = 'Credential rejected · token expired';
+  else if (reason === 'BAD_SIGNATURE') detail = 'Credential rejected · signature mismatch (possible tampering)';
+  else if (reason === 'NOT_REGISTERED') detail = 'Credential rejected · no matching student record';
+  else detail = `Credential rejected · ${reason}`;
+  audit('id.verify', detail, { ...actor(user), status: valid ? 'ok' : 'warn' });
+  if (valid && target && (!user || user.role !== 'student')) {
+    activity('id', 'Digital credential verified by staff');
+    notify({
+      title: 'Digital ID verified',
+      body: `Your credential was verified by ${user ? user.name : 'a public verifier'} at ${fmtDateTime(verifiedAt)}.`,
+      tone: 'success', icon: 'verified_user', kind: 'id',
+    });
+  }
+  saveDb();
+  return response;
+}
+
+/* --------------------------- ledger helpers ------------------------ */
+
+function addPayment({ target, amount, method, note, req }) {
+  const d = getDb();
+  const before = ledgerBalanceForRef(target);
+  const amt = round2(Number(amount));
+  if (!Number.isFinite(amt) || amt <= 0) throw new ApiError(400, 'INVALID_AMOUNT', 'Enter a payment amount greater than zero.');
+  if (amt > before + 0.001) throw new ApiError(400, 'AMOUNT_EXCEEDS_DUE', `Payment cannot exceed the outstanding balance of ${formatInr(before)}.`);
+  const allowed = ['UPI', 'Cash', 'Campus Wallet', 'Card'];
+  const payMethod = allowed.includes(method) ? method : 'UPI';
+  const led = ledgerObjForRef(target);
+  const now = Date.now();
+  const rcptId = slugId('rcpt');
+  const number = `RCPT-${String(nextSeq('receipt', 42)).padStart(4, '0')}`;
+  const newBalance = round2(Math.max(0, before - amt));
+  const ref = `${payMethod.toUpperCase().slice(0, 3)}/${String(Math.floor(1000 + Math.random() * 9000))}/${target.roll.slice(-4)}`;
+  const entry = {
+    id: slugId('led'), type: 'credit', title: `${payMethod} Payment`,
+    detail: str(note, 90) || 'Allocated to outstanding dues', amount: amt, at: now,
+    method: payMethod, ref, icon: 'payments', receiptId: rcptId,
+  };
+  const receipt = {
+    id: rcptId, number, kind: 'payment', amount: amt, method: payMethod, at: now, ref,
+    note: str(note, 120) || 'Allocated to outstanding dues', balanceAfter: newBalance,
+    cycleLabel: d.ledger.cycle.label, studentName: target.name, studentRoll: target.roll,
+  };
+  led.entries.push(entry);
+  led.receipts.push(receipt);
+  if (target.kind === 'live') {
+    activity('ledger', `Payment of ${formatInr(amt)} recorded via ${payMethod}`);
+    notify({
+      title: 'Payment received',
+      body: `${formatInr(amt)} paid via ${payMethod}. Receipt ${number}. Outstanding balance ${formatInr(newBalance)}.`,
+      tone: 'success', icon: 'task_alt', kind: 'ledger',
+    });
+  }
+  saveDb();
+  return { entry, receipt, newBalance };
+}
+
+/* ----------------------------- router ------------------------------ */
+
+const routes = [];
+function route(method, pattern, handler) {
+  const keys = [];
+  const regex = new RegExp(`^${pattern.replace(/:([A-Za-z0-9_]+)/g, (_, k) => { keys.push(k); return '([^/]+)'; })}$`);
+  routes.push({ method, regex, keys, handler });
+}
+
+/* ---- health & public ---- */
+
+route('GET', '/api/health', ({ res }) => {
+  const d = getDb();
+  sendJson(res, 200, {
+    ok: true, app: 'digital-smart-id', mode: 'local-simulation', version: d.meta.version,
+    time: Date.now(), seededAt: d.meta.seededAt,
+    roles: Object.keys(ROLE_HOME), auditChain: verifyAuditChain().ok,
+  });
+});
+
+route('GET', '/api/public/institution', ({ res }) => {
+  const d = getDb();
+  sendJson(res, 200, {
+    name: d.institution.name, short: d.institution.short, city: d.institution.city, motto: d.institution.motto,
+    academicYear: d.settings.academicYear, semester: d.settings.currentSemester,
+    threshold: d.settings.minAttendancePercent,
+    demoAccounts: d.users.filter((u) => u.core).map((u) => ({ role: u.role, roleLabel: ROLE_LABELS[u.role], identifier: u.identifiers[0], demoPassword: null })),
+  });
+});
+
+route('GET', '/api/id/public-key', ({ res }) => {
+  const d = getDb();
+  sendJson(res, 200, { alg: 'EdDSA', kty: 'OKP', crv: 'Ed25519', kid: d.keys.kid, fingerprint: d.keys.fingerprint, publicKeyPem: d.keys.publicKeyPem });
+});
+
+route('GET', '/api/.well-known/jwks.json', ({ res }) => {
+  const d = getDb();
+  const jwk = crypto.createPublicKey(d.keys.publicKeyPem).export({ format: 'jwk' });
+  sendJson(res, 200, { keys: [{ ...jwk, kid: d.keys.kid, alg: 'EdDSA', use: 'sig' }] });
+});
+
+/* ---- auth ---- */
+
+route('POST', '/api/auth/login', async (ctx) => {
+  const { req, res } = ctx;
+  const body = await jsonBody(req);
+  const identifier = str(body.identifier, 120);
+  const password = String(body.password || '');
+  const d = getDb();
+  const user = findUserByIdentifier(identifier);
+  if (!user || !verifyPassword(password, user.password)) {
+    audit('auth.login', `Failed sign-in attempt for "${identifier || '(empty)'}"`, { actor: identifier || 'Unknown', role: 'public', status: 'deny' });
+    saveDb();
+    throw new ApiError(401, 'INVALID_CREDENTIALS', 'Incorrect institutional ID or password. Try a demo account below.');
+  }
+  const sid = crypto.randomBytes(24).toString('hex');
+  d.sessions[sid] = { userId: user.id, createdAt: Date.now() };
+  audit('auth.login', `Signed in as ${ROLE_LABELS[user.role]}`, actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, user: userPublic(user), redirectUrl: ROLE_HOME[user.role] }, { 'Set-Cookie': sessionCookie(sid, SESSION_TTL / 1000) });
+});
+
+route('POST', '/api/auth/demo', async ({ req, res }) => {
+  const body = await jsonBody(req);
+  const role = str(body.role, 20);
+  const d = getDb();
+  const user = d.users.find((u) => u.role === role && u.core);
+  if (!user) throw new ApiError(400, 'UNKNOWN_ROLE', 'Unknown demo role.');
+  const sid = crypto.randomBytes(24).toString('hex');
+  d.sessions[sid] = { userId: user.id, createdAt: Date.now() };
+  audit('auth.login', `Demo sign-in as ${ROLE_LABELS[user.role]}`, actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, user: userPublic(user), redirectUrl: ROLE_HOME[user.role] }, { 'Set-Cookie': sessionCookie(sid, SESSION_TTL / 1000) });
+});
+
+route('POST', '/api/auth/logout', ({ req, res, sid, user }) => {
+  const d = getDb();
+  if (sid) delete d.sessions[sid];
+  if (user) audit('auth.logout', 'Signed out', actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie('', 0) });
+});
+
+route('GET', '/api/auth/session', ({ res, user }) => {
+  sendJson(res, 200, { authenticated: !!user, user: user ? userPublic(user) : null });
+});
+
+/* ---- student profile / notifications / activity ---- */
+
+function mePayload() {
+  const d = getDb();
+  const att = attendancePayload();
+  const docs = documentsPayload();
+  const apaar = apaarPublic();
+  return {
+    profile: {
+      id: d.student.id, name: d.student.name, roll_number: d.student.roll_number, year: d.student.year,
+      semester: d.student.semester, degree: d.student.degree, department_code: d.student.department_code,
+      department_name: d.student.department_name, institution: d.institution.name, email: d.student.email,
+      phone: d.student.phone, photo: d.student.photo || null, initials: initialOf(d.student.name),
+      blood_group: d.student.blood_group, valid_till: d.student.valid_till, issued_on: d.student.issued_on,
+      apaar: { linked: apaar.linked, masked: apaar.masked, full: apaar.full, lastSyncedAt: apaar.lastSyncedAt, provider: apaar.provider },
+    },
+    summary: {
+      attendancePct: att.overall.pct, attended: att.overall.attended, held: att.overall.held,
+      safeBunks: att.overall.safe, threshold: att.threshold,
+      dues: Math.max(0, liveBalance()), docsCount: docs.documents.length,
+      readiness: docs.readiness, idStatus: 'Active', unread: d.notifications.filter((n) => !n.read).length,
+      atRiskSubject: att.subjects.find((s) => s.status === 'critical' || s.status === 'risk') || null,
+    },
+  };
+}
+
+route('GET', '/api/students/me', ({ res, user }) => {
+  requireUser(user, ['student', 'admin', 'faculty']);
+  sendJson(res, 200, mePayload());
+});
+
+route('PUT', '/api/students/me', async ({ req, res, user }) => {
+  requireUser(user, ['student']);
+  const body = await jsonBody(req);
+  const d = getDb();
+  const next = {};
+  if (body.name !== undefined) {
+    const name = str(body.name, 60);
+    if (name.length < 2) throw new ApiError(400, 'INVALID_NAME', 'Name must be at least 2 characters.');
+    next.name = name;
+  }
+  if (body.email !== undefined) {
+    const email = str(body.email, 120).toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError(400, 'INVALID_EMAIL', 'Enter a valid email address.');
+    next.email = email;
+  }
+  if (body.phone !== undefined) {
+    const phone = str(body.phone, 24);
+    if (!/^[+]?[\d\s\-()]{7,20}$/.test(phone)) throw new ApiError(400, 'INVALID_PHONE', 'Enter a valid phone number (7–20 digits).');
+    next.phone = phone;
+  }
+  if (body.photo !== undefined) {
+    if (body.photo === null || body.photo === '') next.photo = null;
+    else {
+      const p = String(body.photo);
+      if (!/^data:image\/(png|jpeg|webp);base64,/.test(p)) throw new ApiError(400, 'INVALID_PHOTO', 'Photo must be a PNG, JPG or WebP image.');
+      if (p.length > 2_200_000) throw new ApiError(413, 'PHOTO_TOO_LARGE', 'Photo is too large. Use an image under 1.5 MB.');
+      next.photo = p;
+    }
+  }
+  if (!Object.keys(next).length) throw new ApiError(400, 'NOTHING_TO_UPDATE', 'No profile fields were provided.');
+  const changed = Object.keys(next);
+  Object.assign(d.student, next);
+  const u = d.users.find((x) => x.id === 'u_student');
+  if (u && next.name) u.name = next.name;
+  if (u && next.email) u.identifiers[0] = next.email;
+  if (next.photo !== undefined && Object.keys(next).length === 1) changed.splice(0, changed.length, 'photo');
+  audit('profile.update', `Profile updated · ${changed.join(', ')}`, actor(user));
+  activity('profile', `Profile updated (${changed.join(', ')})`);
+  saveDb();
+  sendJson(res, 200, { ok: true, ...mePayload() });
+});
+
+route('GET', '/api/notifications', ({ res, user }) => {
+  requireUser(user, ['student', 'admin', 'faculty']);
+  const d = getDb();
+  sendJson(res, 200, { notifications: d.notifications, unread: d.notifications.filter((n) => !n.read).length });
+});
+
+route('POST', '/api/notifications/read-all', ({ res, user }) => {
+  requireUser(user, ['student', 'admin', 'faculty']);
+  const d = getDb();
+  d.notifications.forEach((n) => { n.read = true; });
+  saveDb();
+  sendJson(res, 200, { ok: true, unread: 0 });
+});
+
+route('POST', '/api/notifications/:id/read', ({ res, user, params }) => {
+  requireUser(user, ['student', 'admin', 'faculty']);
+  const d = getDb();
+  const n = d.notifications.find((x) => x.id === params.id);
+  if (n) n.read = true;
+  saveDb();
+  sendJson(res, 200, { ok: true, unread: d.notifications.filter((x) => !x.read).length });
+});
+
+route('GET', '/api/activity', ({ res, user }) => {
+  requireUser(user, ['student', 'admin', 'faculty']);
+  const d = getDb();
+  sendJson(res, 200, { items: d.activity.slice(0, 12) });
+});
+
+/* ---- QR credentials ---- */
+
+route('POST', '/api/qr-token', async ({ req, res, user }) => {
+  requireUser(user);
+  const body = await jsonBody(req);
+  const scenario = ['valid', 'expired', 'unknown_subject'].includes(body.scenario) ? body.scenario : 'valid';
+  sendJson(res, 200, issueCredential({ user, scenario, req }));
+});
+route('POST', '/api/id/credential', async (ctx) => {
+  // alias kept for the original Stitch frontend contracts
+  return routes.find((r) => r.method === 'POST' && r.regex.test('/api/qr-token')).handler(ctx);
+});
+
+route('POST', '/api/verify-qr', async ({ req, res, user }) => {
+  const body = await jsonBody(req);
+  const token = str(body.token, 4200);
+  if (!token) throw new ApiError(400, 'TOKEN_REQUIRED', 'Paste or scan a credential token first.');
+  sendJson(res, 200, verifyCredentialToken({ token, user, req }));
+});
+route('POST', '/api/verify', async (ctx) => {
+  return routes.find((r) => r.method === 'POST' && r.regex.test('/api/verify-qr')).handler(ctx);
+});
+
+/* ---- attendance ---- */
+
+route('GET', '/api/attendance/me', ({ res, user }) => {
+  requireUser(user, ['student', 'faculty', 'admin']);
+  sendJson(res, 200, attendancePayload());
+});
+
+route('PATCH', '/api/attendance/subjects/:id', async ({ req, res, user, params }) => {
+  requireUser(user, ['student', 'faculty', 'admin']);
+  const body = await jsonBody(req);
+  const d = getDb();
+  const subj = d.attendance.subjects.find((s) => s.id === params.id || s.code === params.id);
+  if (!subj) throw new ApiError(404, 'SUBJECT_NOT_FOUND', 'Subject not found.');
+  const attended = Number(body.attended);
+  const held = Number(body.held);
+  if (!Number.isInteger(attended) || !Number.isInteger(held)) throw new ApiError(400, 'INVALID_COUNTS', 'Attended and held must be whole numbers.');
+  if (attended < 0 || held < 0 || held > 300) throw new ApiError(400, 'INVALID_COUNTS', 'Counts must be between 0 and 300.');
+  if (attended > held) throw new ApiError(400, 'INVALID_COUNTS', 'Attended classes cannot exceed total classes held.');
+  const T = d.settings.minAttendancePercent;
+  const before = computeSubject({ ...subj }, T);
+  subj.attended = attended;
+  subj.held = held;
+  const after = computeSubject({ ...subj }, T);
+  audit('attendance.mark', `${subj.code} ${subj.name} updated to ${attended}/${held} (${after.pct}%)`, actor(user));
+  activity('attendance', `Attendance updated · ${subj.name} (${attended}/${held} · ${after.pct}%)`, 'attendance');
+  notifyAttendanceRisk(after, before);
+  saveDb();
+  sendJson(res, 200, { ok: true, subject: after, attendance: attendancePayload() });
+});
+
+route('POST', '/api/attendance/subjects/:id/mark', async ({ req, res, user, params }) => {
+  requireUser(user, ['student', 'faculty', 'admin']);
+  const body = await jsonBody(req);
+  const d = getDb();
+  const subj = d.attendance.subjects.find((s) => s.id === params.id || s.code === params.id);
+  if (!subj) throw new ApiError(404, 'SUBJECT_NOT_FOUND', 'Subject not found.');
+  const action = body.action;
+  if (!['present', 'absent', 'cancelled'].includes(action)) throw new ApiError(400, 'INVALID_ACTION', 'Action must be present, absent or cancelled.');
+  const T = d.settings.minAttendancePercent;
+  const before = computeSubject({ ...subj }, T);
+  if (action === 'present') { subj.attended += 1; subj.held += 1; }
+  else if (action === 'absent') { subj.held += 1; }
+  const after = computeSubject({ ...subj }, T);
+  audit('attendance.mark', `${subj.code} marked ${action} (${subj.attended}/${subj.held})`, actor(user));
+  activity('attendance', `Attendance marked · ${subj.name} (${action[0].toUpperCase() + action.slice(1)})`, 'attendance');
+  notifyAttendanceRisk(after, before);
+  saveDb();
+  sendJson(res, 200, { ok: true, subject: after, attendance: attendancePayload() });
+});
+
+const SLOT_STATUS = ['present', 'absent', 'cancelled', null];
+
+route('PATCH', '/api/attendance/timetable/:slotId', async ({ req, res, user, params }) => {
+  requireUser(user, ['student', 'faculty', 'admin']);
+  const body = await jsonBody(req);
+  const d = getDb();
+  const slot = d.timetable.slots.find((s) => s.id === params.slotId);
+  if (!slot) throw new ApiError(404, 'SLOT_NOT_FOUND', 'Timetable slot not found.');
+  const nextStatus = body.status === undefined ? null : body.status;
+  if (!SLOT_STATUS.includes(nextStatus)) throw new ApiError(400, 'INVALID_STATUS', 'Status must be present, absent, cancelled or null.');
+  const subj = d.attendance.subjects.find((s) => s.id === slot.subjectId);
+  if (!subj) throw new ApiError(404, 'SUBJECT_NOT_FOUND', 'The subject for this slot no longer exists.');
+  const T = d.settings.minAttendancePercent;
+  const before = computeSubject({ ...subj }, T);
+  const prevStatus = slot.status;
+  if (prevStatus !== nextStatus) {
+    // reverse previous state
+    if (prevStatus === 'present') { subj.attended = Math.max(0, subj.attended - 1); subj.held = Math.max(0, subj.held - 1); }
+    else if (prevStatus === 'absent') { subj.held = Math.max(0, subj.held - 1); }
+    // apply new state
+    if (nextStatus === 'present') { subj.attended += 1; subj.held += 1; }
+    else if (nextStatus === 'absent') { subj.held += 1; }
+    slot.status = nextStatus;
+    const label = nextStatus ? nextStatus[0].toUpperCase() + nextStatus.slice(1) : 'Cleared';
+    audit('attendance.mark', `${subj.code} · ${slot.day} ${slot.start} marked ${label} via timetable`, actor(user));
+    activity('attendance', `Timetable · ${subj.name} (${slot.day.toUpperCase()} ${slot.start}) → ${label}`, 'attendance');
+    notifyAttendanceRisk(computeSubject({ ...subj }, T), before);
+    saveDb();
+  }
+  sendJson(res, 200, { ok: true, slot: { ...slot }, attendance: attendancePayload() });
+});
+
+route('POST', '/api/attendance/sync-from-documents', ({ res, user }) => {
+  requireUser(user, ['student', 'faculty', 'admin']);
+  const d = getDb();
+  const degreeDocs = d.documents.filter((doc) => doc.category === 'marksheet_tc');
+  if (!degreeDocs.length) {
+    throw new ApiError(409, 'NO_DEGREE_DOCUMENT', 'No marksheet or degree document found in your vault. Upload one in Document Vault, then sync again.', { action: 'upload' });
+  }
+  d.attendance.syncedAt = Date.now();
+  d.attendance.syncedFrom = degreeDocs.map((doc) => doc.name).slice(0, 3);
+  const payload = attendancePayload();
+  audit('attendance.sync', `Curriculum synced from ${d.attendance.syncedFrom[0]} · ${payload.subjects.length} subjects`, actor(user));
+  activity('attendance', `Subjects synced from ${d.attendance.syncedFrom[0]}`, 'attendance');
+  notify({
+    title: 'Subjects synced',
+    body: `${payload.subjects.length} subjects extracted from ${d.attendance.syncedFrom[0]} (${d.attendance.degree} · ${d.attendance.semester}).`,
+    tone: 'success', icon: 'sync', kind: 'attendance',
+  });
+  saveDb();
+  sendJson(res, 200, { ok: true, message: `Extracted ${payload.subjects.length} subjects from ${d.attendance.syncedFrom[0]}.`, attendance: payload });
+});
+
+/* ---- documents & APAAR ---- */
+
+route('GET', '/api/documents', ({ res, user }) => {
+  requireUser(user, ['student', 'admin']);
+  sendJson(res, 200, documentsPayload());
+});
+
+const ALLOWED_EXT = ['pdf', 'png', 'jpg', 'jpeg'];
+const MAX_FILE = 6 * 1024 * 1024;
+
+route('POST', '/api/documents', async ({ req, res, user }) => {
+  requireUser(user, ['student', 'admin']);
+  const body = await jsonBody(req);
+  const d = getDb();
+  const files = Array.isArray(body.files) ? body.files : [];
+  if (!files.length) throw new ApiError(400, 'NO_FILES', 'Select at least one document to upload.');
+  if (files.length > 6) throw new ApiError(400, 'TOO_MANY_FILES', 'Upload up to 6 documents at a time.');
+  const validCats = categories.map((c) => c.id);
+  const prepared = [];
+  for (const f of files) {
+    const rawName = path.basename(str(f.name, 140) || 'document');
+    const ext = (rawName.split('.').pop() || '').toLowerCase();
+    if (!ALLOWED_EXT.includes(ext)) throw new ApiError(400, 'UNSUPPORTED_FILE', `${rawName}: only PDF, PNG, JPG or JPEG files are allowed.`);
+    const category = validCats.includes(f.category) ? f.category : 'other';
+    let buf;
+    try { buf = Buffer.from(String(f.dataBase64 || ''), 'base64'); } catch (_) { buf = Buffer.alloc(0); }
+    if (!buf.length) throw new ApiError(400, 'EMPTY_FILE', `${rawName}: the file is empty.`);
+    if (buf.length > MAX_FILE) throw new ApiError(413, 'FILE_TOO_LARGE', `${rawName}: files must be 6 MB or smaller.`);
+    const mime = ext === 'pdf' ? 'application/pdf' : ext === 'png' ? 'image/png' : 'image/jpeg';
+    prepared.push({ name: rawName, category, ext, buf, mime });
+  }
+  const uploaded = [];
+  for (const p of prepared) {
+    const id = `doc_${nextSeq('document', 100)}`;
+    const storedName = `${id}.${p.ext}`;
+    fs.writeFileSync(path.join(UPLOAD_DIR, storedName), p.buf);
+    const doc = {
+      id, name: p.name, category: p.category, size: p.buf.length, mime: p.mime,
+      uploadedAt: Date.now(), status: 'verified', source: 'upload', storedName,
+    };
+    d.documents.push(doc);
+    uploaded.push(doc);
+    audit('doc.upload', `Uploaded ${p.name} · category ${p.category}`, actor(user));
+    activity('vault', `Uploaded ${p.name}`, 'vault');
+  }
+  notify({
+    title: uploaded.length === 1 ? 'Document verified' : `${uploaded.length} documents verified`,
+    body: `${uploaded.map((u) => u.name).join(', ')} ${uploaded.length === 1 ? 'was' : 'were'} stored privately and linked to your credential.`,
+    tone: 'success', icon: 'folder_managed', kind: 'vault',
+  });
+  saveDb();
+  sendJson(res, 200, { ok: true, uploaded: uploaded.map((u) => ({ id: u.id, name: u.name, category: u.category })), ...documentsPayload() });
+});
+
+route('DELETE', '/api/documents/:id', ({ res, user, params }) => {
+  requireUser(user, ['student', 'admin']);
+  const d = getDb();
+  const idx = d.documents.findIndex((x) => x.id === params.id);
+  if (idx === -1) throw new ApiError(404, 'DOCUMENT_NOT_FOUND', 'Document not found.');
+  const [doc] = d.documents.splice(idx, 1);
+  if (doc.storedName) {
+    try { fs.rmSync(path.join(UPLOAD_DIR, doc.storedName), { force: true }); } catch (_) { /* ignore */ }
+  }
+  audit('doc.delete', `Removed ${doc.name} from the vault`, actor(user));
+  activity('vault', `Removed ${doc.name}`, 'vault');
+  saveDb();
+  sendJson(res, 200, { ok: true, ...documentsPayload() });
+});
+
+function docUrlSignature(docId, exp, grant) {
+  const d = getDb();
+  return crypto.createHmac('sha256', d.secrets.docUrlKey).update(`${docId}|${exp}|${grant}`).digest('hex').slice(0, 40);
+}
+
+route('POST', '/api/documents/:id/download', ({ res, user, params }) => {
+  requireUser(user, ['student', 'admin']);
+  const d = getDb();
+  const doc = d.documents.find((x) => x.id === params.id);
+  if (!doc) throw new ApiError(404, 'DOCUMENT_NOT_FOUND', 'Document not found.');
+  const exp = Math.floor(Date.now() / 1000) + 120;
+  const grant = `${user.role}:${user.id}`;
+  const sig = docUrlSignature(doc.id, exp, grant);
+  audit('doc.download', `Signed download URL issued for ${doc.name} (valid 2 minutes)`, actor(user));
+  saveDb();
+  sendJson(res, 200, {
+    url: `/api/documents/${encodeURIComponent(doc.id)}/file?exp=${exp}&grant=${encodeURIComponent(grant)}&sig=${sig}`,
+    expiresAt: exp * 1000, expiresIn: 120, name: doc.name,
+  });
+});
+
+route('GET', '/api/documents/:id/file', ({ res, params, query }) => {
+  const d = getDb();
+  const doc = d.documents.find((x) => x.id === params.id);
+  if (!doc) throw new ApiError(404, 'DOCUMENT_NOT_FOUND', 'Document not found.');
+  const exp = Number(query.exp);
+  const grant = String(query.grant || '');
+  const sig = String(query.sig || '');
+  if (!Number.isFinite(exp) || exp * 1000 < Date.now()) throw new ApiError(410, 'URL_EXPIRED', 'This download link has expired. Request a fresh one.', { action: 'expired' });
+  const expected = docUrlSignature(doc.id, exp, grant);
+  if (!sig || sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
+    throw new ApiError(403, 'INVALID_SIGNATURE', 'This download link is not valid.');
+  }
+  let buf;
+  if (doc.storedName && fs.existsSync(path.join(UPLOAD_DIR, doc.storedName))) {
+    buf = fs.readFileSync(path.join(UPLOAD_DIR, doc.storedName));
+  } else {
+    buf = placeholderDocumentBuffer(doc);
+  }
+  const mime = doc.mime || 'application/octet-stream';
+  const safeName = doc.name.replace(/[^\w.\- ]+/g, '_');
+  send(res, 200, buf, {
+    'Content-Type': mime,
+    'Content-Disposition': `inline; filename="${safeName}"`,
+    'Cache-Control': 'private, max-age=60',
+    'X-Signed-Url-Expires': String(exp * 1000),
+  });
+});
+
+route('POST', '/api/apaar/link', async ({ req, res, user }) => {
+  requireUser(user, ['student']);
+  const body = await jsonBody(req);
+  if (body.consent !== true) throw new ApiError(400, 'CONSENT_REQUIRED', 'Explicit consent is required to link APAAR via DigiLocker (simulated).');
+  const d = getDb();
+  if (d.student.apaar.linked) {
+    sendJson(res, 200, { ok: true, alreadyLinked: true, ...documentsPayload() });
+    return;
+  }
+  d.student.apaar.linked = true;
+  d.student.apaar.lastSyncedAt = Date.now();
+  d.student.apaar.provider = 'DigiLocker (simulated consent)';
+  if (!d.documents.some((doc) => doc.category === 'govt_id_apaar')) {
+    const doc = {
+      id: `doc_${nextSeq('document', 100)}`, name: 'APAAR / DigiLocker Credential.pdf', category: 'govt_id_apaar',
+      size: 96420, mime: 'application/pdf', uploadedAt: Date.now(), status: 'verified', source: 'digilocker', storedName: null,
+    };
+    d.documents.push(doc);
+    activity('vault', 'APAAR credential fetched via DigiLocker (simulated)', 'vault');
+  }
+  audit('apaar.link', 'APAAR linked via DigiLocker simulated consent · identifier masked in audit', actor(user));
+  notify({
+    title: 'APAAR linked via DigiLocker',
+    body: 'Your APAAR ID is now linked. In this local demo the DigiLocker consent flow is simulated — no data leaves your machine.',
+    tone: 'success', icon: 'verified_user', kind: 'vault',
+  });
+  saveDb();
+  sendJson(res, 200, { ok: true, simulated: true, ...documentsPayload() });
+});
+
+/* ---- ledger & payments ---- */
+
+route('GET', '/api/ledger/me', ({ res, user }) => {
+  requireUser(user, ['student', 'admin']);
+  sendJson(res, 200, liveLedgerPayload());
+});
+
+function buildBillPayload(target) {
+  const d = getDb();
+  const payload = ledgerPayloadForRef(target);
+  const paid = payload.running_balance <= 0.001;
+  return {
+    bill: {
+      number: `STMT-${d.ledger.cycle.key.replace('-', '')}-${target.roll.slice(-3)}`,
+      cycle: d.ledger.cycle,
+      generatedAt: Date.now(),
+      dueDate: d.ledger.cycle.dueDate,
+      status: paid ? 'PAID' : payload.running_balance > 0 ? 'OUTSTANDING' : 'PAID',
+      institution: d.institution.name,
+      student: { name: target.name, roll: target.roll },
+      opening: payload.opening_balance,
+      purchases: payload.monthly_purchases,
+      payments: payload.payments_allocated,
+      closing: payload.running_balance,
+      entries: payload.entries,
+      receipts: payload.receipts,
+    },
+  };
+}
+
+function findTargetForLedgerRead(user, idOrMe) {
+  const d = getDb();
+  if (user.role === 'student') {
+    const t = resolveStudent(idOrMe || 'me', user);
+    if (!t || t.kind !== 'live') throw new ApiError(403, 'FORBIDDEN', 'Students can only view their own ledger.');
+    return t;
+  }
+  if (user.role === 'admin' || user.role === 'canteen') {
+    const t = resolveStudent(idOrMe || 'me', user);
+    if (!t) throw new ApiError(404, 'STUDENT_NOT_FOUND', 'Student not found.');
+    return t;
+  }
+  throw new ApiError(403, 'FORBIDDEN', 'Your role cannot access ledger data.');
+}
+
+route('GET', '/api/ledger/me/bill', ({ res, user, query }) => {
+  requireUser(user, ['student', 'admin', 'canteen']);
+  const target = findTargetForLedgerRead(user, 'me');
+  const payload = buildBillPayload(target);
+  if (query.month && query.month !== payload.bill.cycle.key) {
+    payload.bill.note = `Only the current cycle (${payload.bill.cycle.label}) is available in this simulation.`;
+  }
+  sendJson(res, 200, { ...payload, ledger: ledgerPayloadForRef(target) });
+});
+
+route('GET', '/api/ledger/me/bill.pdf', ({ res, user }) => {
+  requireUser(user, ['student']);
+  const d = getDb();
+  const { bill } = buildBillPayload(resolveStudent('me', user));
+  const lines = [
+    `**Statement of Account · ${bill.cycle.label}**`,
+    '',
+    `Bill number : ${bill.number}`,
+    `Student     : ${bill.student.name} (${bill.student.roll})`,
+    `Generated   : ${fmtDateTime(bill.generatedAt)}`,
+    `Due date    : ${fmtDate(bill.cycle.dueDate)}`,
+    `Status      : ${bill.status}`,
+    '',
+    '**Summary**',
+    `Opening balance      : ${formatInr(bill.opening)}`,
+    `Purchases this cycle : ${formatInr(bill.purchases)}`,
+    `Payments allocated   : ${formatInr(bill.payments)}`,
+    `Closing amount due   : ${formatInr(bill.closing)}`,
+    '',
+    '**Entries**',
+    ...bill.entries.slice().reverse().map((e) => `${fmtDate(e.at)}  ${e.type === 'credit' ? '+' : '-'}${formatInr(e.amount).padEnd(12)} ${e.title}`),
+    '',
+    'Payments can be made in full or in part at the canteen counter or in the Cafe Ledger screen.',
+  ];
+  const pdf = Buffer.from(makeSimplePdf(`${d.institution.name} — Cafe Ledger`, lines, {
+    subtitle: 'Monthly statement generated by DIGITAL SMART ID (local simulation)',
+    footer: `${d.institution.name} · DIGITAL SMART ID · Statement ${bill.number}`,
+  }), 'latin1');
+  audit('ledger.statement', `Monthly statement ${bill.number} downloaded`, actor(user));
+  saveDb();
+  send(res, 200, pdf, {
+    'Content-Type': 'application/pdf',
+    'Content-Disposition': `attachment; filename="${bill.number}.pdf"`,
+  });
+});
+
+route('GET', '/api/ledger/:studentId', ({ res, user, params }) => {
+  requireUser(user, ['student', 'admin', 'canteen']);
+  const target = findTargetForLedgerRead(user, params.studentId);
+  sendJson(res, 200, ledgerPayloadForRef(target));
+});
+
+route('POST', '/api/payment', async ({ req, res, user }) => {
+  requireUser(user, ['student', 'canteen', 'admin']);
+  const body = await jsonBody(req);
+  const d = getDb();
+  let target;
+  if (user.role === 'student') target = resolveStudent('me', user);
+  else {
+    target = resolveStudent(body.studentId, user);
+    if (!target) throw new ApiError(404, 'STUDENT_NOT_FOUND', 'Select a valid student before recording a payment.');
+  }
+  const { receipt, newBalance, entry } = addPayment({ target, amount: body.amount, method: body.method, note: body.note, req });
+  audit('ledger.payment', `Payment of ${formatInr(entry.amount)} via ${entry.method} recorded for ${target.roll} · ${receipt.number}`, actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, receipt, ledger: ledgerPayloadForRef(target), balance: newBalance });
+});
+route('POST', '/api/ledger/pay', async (ctx) => {
+  return routes.find((r) => r.method === 'POST' && r.regex.test('/api/payment')).handler(ctx);
+});
+
+route('GET', '/api/receipts/:id/pdf', ({ res, user, params }) => {
+  requireUser(user, ['student', 'canteen', 'admin']);
+  const d = getDb();
+  let receipt = null;
+  let owner = null;
+  const liveR = d.ledger.receipts.find((r) => r.id === params.id || r.number === params.id);
+  if (liveR) { receipt = liveR; owner = 'live'; }
+  if (!receipt) {
+    for (const c of d.cohort) {
+      const r = (c.ledger?.receipts || []).find((x) => x.id === params.id || x.number === params.id);
+      if (r) { receipt = r; owner = 'cohort'; break; }
+    }
+  }
+  if (!receipt) throw new ApiError(404, 'RECEIPT_NOT_FOUND', 'Receipt not found.');
+  if (user.role === 'student' && owner !== 'live') throw new ApiError(403, 'FORBIDDEN', 'You can only download your own receipts.');
+  const lines = [
+    '**Payment Receipt**',
+    '',
+    `Receipt number : ${receipt.number}`,
+    `Student        : ${receipt.studentName || d.student.name} (${receipt.studentRoll || d.student.roll_number})`,
+    `Date           : ${fmtDateTime(receipt.at)}`,
+    `Cycle          : ${receipt.cycleLabel || d.ledger.cycle.label}`,
+    `Payment method : ${receipt.method}`,
+    `Reference      : ${receipt.ref || '—'}`,
+    '',
+    `**Amount paid : ${formatInr(receipt.amount)}**`,
+    `Balance after payment : ${formatInr(receipt.balanceAfter)}`,
+    '',
+    `Note: ${receipt.note || 'Allocated to outstanding dues'}`,
+    '',
+    'This is a computer-generated receipt from the local DIGITAL SMART ID simulation.',
+  ];
+  const pdf = Buffer.from(makeSimplePdf(`${d.institution.name} — Cafe Ledger`, lines, {
+    subtitle: `Receipt ${receipt.number}`,
+    footer: `${d.institution.name} · DIGITAL SMART ID · ${receipt.number}`,
+  }), 'latin1');
+  audit('ledger.receipt', `Receipt ${receipt.number} downloaded`, actor(user));
+  saveDb();
+  send(res, 200, pdf, {
+    'Content-Type': 'application/pdf',
+    'Content-Disposition': `attachment; filename="${receipt.number}.pdf"`,
+  });
+});
+
+/* ---- canteen (POS, purchase, dues, lookup) ---- */
+
+route('GET', '/api/canteen/items', ({ res, user }) => {
+  requireUser(user);
+  const d = getDb();
+  sendJson(res, 200, { items: d.canteen.items });
+});
+
+route('GET', '/api/students/lookup', ({ res, user, query }) => {
+  requireUser(user, ['faculty', 'canteen', 'admin']);
+  const d = getDb();
+  const q = str(query.q, 60).toLowerCase();
+  const all = listStudents();
+  const matches = (q ? all.filter((s) => s.roll.toLowerCase().includes(q) || s.name.toLowerCase().includes(q) || s.deptCode.toLowerCase().includes(q)) : all).slice(0, 8);
+  const includeAttendance = user.role !== 'canteen';
+  sendJson(res, 200, {
+    results: matches.map((s) => {
+      const copy = { ...s };
+      if (!includeAttendance) delete copy.attendancePct;
+      if (!includeAttendance) delete copy.belowThreshold;
+      return copy;
+    }),
+  });
+});
+
+route('POST', '/api/purchase', async ({ req, res, user }) => {
+  requireUser(user, ['canteen', 'admin']);
+  const body = await jsonBody(req);
+  const d = getDb();
+  const target = resolveStudent(body.studentId, user);
+  if (!target) throw new ApiError(404, 'STUDENT_NOT_FOUND', 'Select a valid student before recording a purchase.');
+  const requested = Array.isArray(body.items) ? body.items : [];
+  if (!requested.length) throw new ApiError(400, 'NO_ITEMS', 'Add at least one canteen item to the bill.');
+  const lines = [];
+  let total = 0;
+  for (const r of requested) {
+    const item = d.canteen.items.find((i) => i.id === r.itemId);
+    if (!item) throw new ApiError(400, 'UNKNOWN_ITEM', 'One of the selected items no longer exists.');
+    if (!item.available) throw new ApiError(400, 'ITEM_UNAVAILABLE', `${item.name} is currently unavailable.`);
+    const qty = Math.min(20, Math.max(1, parseInt(r.qty, 10) || 1));
+    total += item.price * qty;
+    lines.push({ itemId: item.id, name: item.name, price: item.price, qty, category: item.category, icon: item.icon });
+  }
+  const now = Date.now();
+  const led = ledgerObjForRef(target);
+  const first = lines[0];
+  const title = lines.length === 1 ? (first.qty > 1 ? `${first.name} × ${first.qty}` : first.name) : `${first.name} + ${lines.length - 1} more`;
+  const detail = lines.map((l) => `${l.qty} × ${l.name} (${formatInr(l.price)})`).join(' · ');
+  const entry = {
+    id: slugId('led'), type: 'debit', title, detail: str(detail, 180), amount: round2(total), at: now,
+    method: null, icon: first.icon || 'restaurant', lines, recordedBy: user.name,
+  };
+  led.entries.push(entry);
+  const balance = ledgerBalanceForRef(target);
+  if (target.kind === 'live') {
+    activity('ledger', `Canteen purchase · ${formatInr(entry.amount)}`, 'ledger');
+    notify({
+      title: 'Canteen purchase recorded',
+      body: `${formatInr(entry.amount)} added to your cafe ledger for ${title}. Outstanding balance ${formatInr(balance)}.`,
+      tone: 'info', icon: 'restaurant', kind: 'ledger',
+    });
+  }
+  audit('ledger.purchase', `Purchase of ${formatInr(entry.amount)} recorded for ${target.roll} · ${title}`, actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, entry, balance, student: studentLookupRow(target, user.role !== 'canteen'), ledger: ledgerPayloadForRef(target) });
+});
+
+route('GET', '/api/canteen/dues', ({ res, user }) => {
+  requireUser(user, ['canteen', 'admin']);
+  const all = listStudents().filter((s) => s.dues > 0.001).sort((a, b) => b.dues - a.dues);
+  sendJson(res, 200, {
+    totalOutstanding: totalCanteenDues(),
+    count: all.length,
+    students: all.slice(0, 60),
+    generatedAt: Date.now(),
+  });
+});
+
+/* ---- admin ---- */
+
+route('GET', '/api/admin/dashboard', ({ res, user }) => {
+  requireUser(user, ['admin']);
+  const d = getDb();
+  const students = listStudents();
+  const att = attendancePayload();
+  sendJson(res, 200, {
+    stats: {
+      students_count: students.length,
+      departments_count: new Set(students.map((s) => s.deptCode)).size,
+      below_threshold_count: belowThresholdCount(),
+      canteen_dues_total: totalCanteenDues(),
+      at_risk_subjects: att.atRisk.length,
+      threshold: att.threshold,
+      dues_accounts: students.filter((s) => s.dues > 0.001).length,
+      users_count: d.users.length,
+    },
+    institution: d.institution,
+    settings: d.settings,
+    recent_audit: d.audit.slice(0, 6),
+    notices: d.notices.slice(0, 3),
+    audit_chain: verifyAuditChain(),
+    attendance_overview: att.overall,
+  });
+});
+
+route('GET', '/api/admin/students', ({ res, user }) => {
+  requireUser(user, ['admin']);
+  const students = listStudents();
+  const T = getDb().settings.minAttendancePercent;
+  sendJson(res, 200, {
+    students,
+    total: students.length,
+    belowThreshold: students.filter((s) => s.belowThreshold).length,
+    withDues: students.filter((s) => s.dues > 0.001).length,
+    departments: DEPARTMENTS,
+    threshold: T,
+  });
+});
+
+function sanitizeCohortFields(body, { partial = false } = {}) {
+  const out = {};
+  if (body.name !== undefined || !partial) {
+    const name = str(body.name, 60);
+    if (name.length < 2) throw new ApiError(400, 'INVALID_NAME', 'Student name is required (2–60 characters).');
+    out.name = name;
+  }
+  if (body.deptCode !== undefined || !partial) {
+    const dept = DEPARTMENTS.find((x) => x.code === String(body.deptCode || '').toUpperCase());
+    if (!dept) throw new ApiError(400, 'INVALID_DEPARTMENT', 'Choose a valid department.');
+    out.deptCode = dept.code;
+    out.deptName = dept.name;
+  }
+  if (body.year !== undefined || !partial) {
+    const year = ['First Year', 'Second Year', 'Third Year', 'Fourth Year'].includes(body.year) ? body.year : 'Second Year';
+    out.year = year;
+  }
+  if (body.attendancePct !== undefined || !partial) {
+    const pct = Number(body.attendancePct);
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) throw new ApiError(400, 'INVALID_ATTENDANCE', 'Attendance must be between 0 and 100.');
+    out.attendancePct = Math.round(pct * 10) / 10;
+  }
+  if (body.dues !== undefined || !partial) {
+    const dues = Number(body.dues || 0);
+    if (!Number.isFinite(dues) || dues < 0 || dues > 100000) throw new ApiError(400, 'INVALID_DUES', 'Opening dues must be between 0 and 100000.');
+    out.dues = Math.round(dues * 100) / 100;
+  }
+  return out;
+}
+
+route('POST', '/api/admin/students', async ({ req, res, user }) => {
+  requireUser(user, ['admin']);
+  const body = await jsonBody(req);
+  const d = getDb();
+  const fields = sanitizeCohortFields(body);
+  const roll = str(body.roll, 24).toUpperCase();
+  if (!/^[A-Z0-9]{4,20}$/.test(roll)) throw new ApiError(400, 'INVALID_ROLL', 'Roll number must be 4–20 letters/digits.');
+  if (listStudents().some((s) => s.roll.toUpperCase() === roll)) throw new ApiError(409, 'ROLL_EXISTS', 'A student with this roll number already exists.');
+  const id = `coh_${nextSeq('student', 1000)}`;
+  const st = {
+    id, roll, ...fields, openingDues: fields.dues,
+    email: `${fields.name.toLowerCase().replace(/[^a-z]+/g, '.')}${String(Math.floor(Math.random() * 90 + 10))}@aurora.edu.in`,
+    joinedAt: Date.now(), ledger: { entries: [], receipts: [] },
+  };
+  d.cohort.push(st);
+  audit('student.create', `Student ${st.name} (${st.roll}) added to ${st.deptCode} · ${st.year}`, actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, student: st, students: listStudents() });
+});
+
+route('PUT', '/api/admin/students/:id', async ({ req, res, user, params }) => {
+  requireUser(user, ['admin']);
+  if (params.id === getDb().student.id) throw new ApiError(400, 'LIVE_RECORD', 'The demo student record is synced from the modules and cannot be edited here.');
+  const d = getDb();
+  const st = d.cohort.find((s) => s.id === params.id);
+  if (!st) throw new ApiError(404, 'STUDENT_NOT_FOUND', 'Student not found.');
+  const body = await jsonBody(req);
+  const fields = sanitizeCohortFields(body, { partial: true });
+  Object.assign(st, fields);
+  if (fields.dues !== undefined) st.openingDues = fields.dues;
+  audit('student.update', `Student ${st.name} (${st.roll}) updated · ${Object.keys(fields).join(', ') || 'no changes'}`, actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, student: st, students: listStudents() });
+});
+
+route('DELETE', '/api/admin/students/:id', ({ res, user, params }) => {
+  requireUser(user, ['admin']);
+  const d = getDb();
+  if (params.id === d.student.id) throw new ApiError(400, 'LIVE_RECORD', 'The demo student record cannot be removed.');
+  const idx = d.cohort.findIndex((s) => s.id === params.id);
+  if (idx === -1) throw new ApiError(404, 'STUDENT_NOT_FOUND', 'Student not found.');
+  const [st] = d.cohort.splice(idx, 1);
+  audit('student.delete', `Student ${st.name} (${st.roll}) removed from the registry`, actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, students: listStudents() });
+});
+
+route('POST', '/api/admin/students/:id/remind', async ({ req, res, user, params }) => {
+  requireUser(user, ['admin']);
+  const body = await jsonBody(req);
+  const d = getDb();
+  const target = resolveStudent(params.id, user);
+  if (!target) throw new ApiError(404, 'STUDENT_NOT_FOUND', 'Student not found.');
+  const type = body.type === 'attendance' ? 'attendance' : 'dues';
+  let detail;
+  if (type === 'dues') {
+    const bal = ledgerBalanceForRef(target);
+    if (bal <= 0.001) throw new ApiError(400, 'NO_DUES', `${target.name} has no outstanding dues.`);
+    detail = `Fee reminder sent to ${target.roll} for ${formatInr(bal)} dues`;
+    if (target.kind === 'live') {
+      notify({
+        title: 'Fee payment reminder',
+        body: `Your cafe ledger has ${formatInr(bal)} outstanding. Please clear it at the counter or in Cafe Ledger before the due date.`,
+        tone: 'warn', icon: 'campaign', kind: 'ledger',
+      });
+      activity('ledger', `Fee reminder sent by ${user.name}`, 'ledger');
+    }
+  } else {
+    const pct = target.kind === 'live' ? attendancePayload().overall.pct : target.ref.attendancePct;
+    const T = d.settings.minAttendancePercent;
+    detail = `Attendance advisory sent to ${target.roll} (${pct}% vs ${T}% required)`;
+    if (target.kind === 'live') {
+      notify({
+        title: 'Attendance advisory',
+        body: `Your overall attendance is ${pct}% against the required ${T}%. Use the Bunk Manager to plan recovery classes.`,
+        tone: 'warn', icon: 'campaign', kind: 'attendance',
+      });
+    }
+  }
+  audit('student.remind', detail, actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, message: detail });
+});
+
+/* ---- admin: subjects ---- */
+
+route('POST', '/api/admin/subjects', async ({ req, res, user }) => {
+  requireUser(user, ['admin']);
+  const body = await jsonBody(req);
+  const d = getDb();
+  const code = str(body.code, 12).toUpperCase();
+  const name = str(body.name, 80);
+  if (!/^[A-Z0-9]{2,10}$/.test(code)) throw new ApiError(400, 'INVALID_CODE', 'Subject code must be 2–10 letters/digits.');
+  if (name.length < 3) throw new ApiError(400, 'INVALID_NAME', 'Subject name is required.');
+  if (d.attendance.subjects.some((s) => s.code === code)) throw new ApiError(409, 'CODE_EXISTS', 'A subject with this code already exists.');
+  const credits = Math.min(6, Math.max(1, parseInt(body.credits, 10) || 3));
+  const subj = { id: `sub_${nextSeq('subject', 500)}`, code, name, faculty: str(body.faculty, 60) || 'To be assigned', credits, attended: 0, held: 0 };
+  d.attendance.subjects.push(subj);
+  audit('subject.create', `Subject ${code} ${name} added (${credits} credits)`, actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, subject: subj, attendance: attendancePayload() });
+});
+
+route('PUT', '/api/admin/subjects/:id', async ({ req, res, user, params }) => {
+  requireUser(user, ['admin']);
+  const body = await jsonBody(req);
+  const d = getDb();
+  const subj = d.attendance.subjects.find((s) => s.id === params.id);
+  if (!subj) throw new ApiError(404, 'SUBJECT_NOT_FOUND', 'Subject not found.');
+  if (body.code !== undefined) {
+    const code = str(body.code, 12).toUpperCase();
+    if (!/^[A-Z0-9]{2,10}$/.test(code)) throw new ApiError(400, 'INVALID_CODE', 'Subject code must be 2–10 letters/digits.');
+    if (d.attendance.subjects.some((s) => s.id !== subj.id && s.code === code)) throw new ApiError(409, 'CODE_EXISTS', 'Another subject already uses this code.');
+    subj.code = code;
+  }
+  if (body.name !== undefined) {
+    const name = str(body.name, 80);
+    if (name.length < 3) throw new ApiError(400, 'INVALID_NAME', 'Subject name is required.');
+    subj.name = name;
+  }
+  if (body.faculty !== undefined) subj.faculty = str(body.faculty, 60) || subj.faculty;
+  if (body.credits !== undefined) subj.credits = Math.min(6, Math.max(1, parseInt(body.credits, 10) || subj.credits));
+  if (body.attended !== undefined || body.held !== undefined) {
+    const attended = Number(body.attended ?? subj.attended);
+    const held = Number(body.held ?? subj.held);
+    if (!Number.isInteger(attended) || !Number.isInteger(held) || attended < 0 || held < 0 || attended > held || held > 300) {
+      throw new ApiError(400, 'INVALID_COUNTS', 'Counts must be whole numbers with 0 ≤ attended ≤ held ≤ 300.');
+    }
+    subj.attended = attended;
+    subj.held = held;
+  }
+  audit('subject.update', `Subject ${subj.code} ${subj.name} updated`, actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, attendance: attendancePayload() });
+});
+
+route('DELETE', '/api/admin/subjects/:id', ({ res, user, params }) => {
+  requireUser(user, ['admin']);
+  const d = getDb();
+  const idx = d.attendance.subjects.findIndex((s) => s.id === params.id);
+  if (idx === -1) throw new ApiError(404, 'SUBJECT_NOT_FOUND', 'Subject not found.');
+  const [subj] = d.attendance.subjects.splice(idx, 1);
+  d.timetable.slots = d.timetable.slots.filter((slot) => slot.subjectId !== subj.id);
+  audit('subject.delete', `Subject ${subj.code} ${subj.name} removed along with its timetable slots`, actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, attendance: attendancePayload() });
+});
+
+/* ---- admin: canteen items ---- */
+
+route('POST', '/api/admin/canteen/items', async ({ req, res, user }) => {
+  requireUser(user, ['admin']);
+  const body = await jsonBody(req);
+  const d = getDb();
+  const name = str(body.name, 50);
+  const price = Number(body.price);
+  if (name.length < 2) throw new ApiError(400, 'INVALID_NAME', 'Item name is required.');
+  if (!Number.isFinite(price) || price <= 0 || price > 5000) throw new ApiError(400, 'INVALID_PRICE', 'Price must be between ₹1 and ₹5000.');
+  const category = ['Meals', 'Snacks', 'Beverages', 'Other'].includes(body.category) ? body.category : 'Snacks';
+  const iconMap = { Meals: 'lunch_dining', Snacks: 'bakery_dining', Beverages: 'local_cafe', Other: 'restaurant' };
+  const item = { id: `item_${nextSeq('item', 20)}`, name, price: round2(price), category, icon: iconMap[category], available: true };
+  d.canteen.items.push(item);
+  audit('canteen.item.create', `Canteen item ${name} added at ${formatInr(item.price)}`, actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, item, items: d.canteen.items });
+});
+
+route('PUT', '/api/admin/canteen/items/:id', async ({ req, res, user, params }) => {
+  requireUser(user, ['admin']);
+  const body = await jsonBody(req);
+  const d = getDb();
+  const item = d.canteen.items.find((i) => i.id === params.id);
+  if (!item) throw new ApiError(404, 'ITEM_NOT_FOUND', 'Canteen item not found.');
+  if (body.name !== undefined) {
+    const name = str(body.name, 50);
+    if (name.length < 2) throw new ApiError(400, 'INVALID_NAME', 'Item name is required.');
+    item.name = name;
+  }
+  if (body.price !== undefined) {
+    const price = Number(body.price);
+    if (!Number.isFinite(price) || price <= 0 || price > 5000) throw new ApiError(400, 'INVALID_PRICE', 'Price must be between ₹1 and ₹5000.');
+    item.price = round2(price);
+  }
+  if (body.category !== undefined && ['Meals', 'Snacks', 'Beverages', 'Other'].includes(body.category)) item.category = body.category;
+  if (body.available !== undefined) item.available = !!body.available;
+  audit('canteen.item.update', `Canteen item ${item.name} updated · ${formatInr(item.price)} · ${item.available ? 'available' : 'unavailable'}`, actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, item, items: d.canteen.items });
+});
+
+route('DELETE', '/api/admin/canteen/items/:id', ({ res, user, params }) => {
+  requireUser(user, ['admin']);
+  const d = getDb();
+  const idx = d.canteen.items.findIndex((i) => i.id === params.id);
+  if (idx === -1) throw new ApiError(404, 'ITEM_NOT_FOUND', 'Canteen item not found.');
+  const [item] = d.canteen.items.splice(idx, 1);
+  audit('canteen.item.delete', `Canteen item ${item.name} removed from the menu`, actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, items: d.canteen.items });
+});
+
+/* ---- admin: users, logs, notices, settings ---- */
+
+route('GET', '/api/admin/users', ({ res, user }) => {
+  requireUser(user, ['admin']);
+  const d = getDb();
+  sendJson(res, 200, { users: d.users.map(userPublic), roles: ROLE_LABELS });
+});
+
+route('POST', '/api/admin/users', async ({ req, res, user }) => {
+  requireUser(user, ['admin']);
+  const body = await jsonBody(req);
+  const d = getDb();
+  const name = str(body.name, 60);
+  const email = str(body.email, 120).toLowerCase();
+  const role = str(body.role, 20);
+  const password = String(body.password || '');
+  if (name.length < 2) throw new ApiError(400, 'INVALID_NAME', 'Full name is required.');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError(400, 'INVALID_EMAIL', 'Enter a valid email address.');
+  if (!ROLE_LABELS[role]) throw new ApiError(400, 'INVALID_ROLE', 'Choose a valid role.');
+  if (password.length < 6) throw new ApiError(400, 'WEAK_PASSWORD', 'Password must be at least 6 characters.');
+  if (d.users.some((u) => (u.identifiers || []).some((id) => id.toLowerCase() === email))) throw new ApiError(409, 'EMAIL_EXISTS', 'An account with this email already exists.');
+  const newUser = {
+    id: slugId('u'), role, name, title: `${ROLE_LABELS[role]} · Aurora Institute of Technology`,
+    identifiers: [email], password: hashPassword(password), core: false,
+  };
+  d.users.push(newUser);
+  audit('user.create', `${ROLE_LABELS[role]} account created for ${name} (${email})`, actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, user: userPublic(newUser), users: d.users.map(userPublic) });
+});
+
+route('DELETE', '/api/admin/users/:id', ({ res, user, params }) => {
+  requireUser(user, ['admin']);
+  const d = getDb();
+  if (params.id === user.id) throw new ApiError(400, 'SELF_DELETE', 'You cannot remove the account you are signed in with.');
+  const target = d.users.find((u) => u.id === params.id);
+  if (!target) throw new ApiError(404, 'USER_NOT_FOUND', 'Account not found.');
+  if (target.core) throw new ApiError(400, 'CORE_ACCOUNT', 'Core demo accounts cannot be removed.');
+  d.users = d.users.filter((u) => u.id !== params.id);
+  for (const [sid, sess] of Object.entries(d.sessions)) {
+    if (sess.userId === params.id) delete d.sessions[sid];
+  }
+  audit('user.delete', `${ROLE_LABELS[target.role]} account removed for ${target.name}`, actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, users: d.users.map(userPublic) });
+});
+
+const LOG_CATEGORIES = {
+  auth: ['auth.'],
+  id: ['id.'],
+  attendance: ['attendance.'],
+  ledger: ['ledger.', 'canteen.purchase'],
+  vault: ['doc.', 'apaar.'],
+  admin: ['admin.', 'settings.', 'student.', 'subject.', 'canteen.item', 'user.', 'profile.'],
+};
+
+function filterLogs(d, { category, q, status } = {}) {
+  let logs = d.audit;
+  if (category && category !== 'all') {
+    const prefixes = LOG_CATEGORIES[category] || [category];
+    logs = logs.filter((l) => prefixes.some((p) => l.action.startsWith(p)));
+  }
+  if (status && status !== 'all') logs = logs.filter((l) => l.status === status);
+  if (q) {
+    const needle = String(q).toLowerCase();
+    logs = logs.filter((l) => [l.actor, l.action, l.detail, l.ref, l.id].join(' ').toLowerCase().includes(needle));
+  }
+  return logs;
+}
+
+route('GET', '/api/admin/logs', ({ res, user, query }) => {
+  requireUser(user, ['admin']);
+  const d = getDb();
+  const filtered = filterLogs(d, query);
+  const limit = Math.min(300, Math.max(1, parseInt(query.limit, 10) || 80));
+  sendJson(res, 200, { logs: filtered.slice(0, limit), total: filtered.length, audit_chain: verifyAuditChain() });
+});
+
+route('GET', '/api/admin/logs/export', ({ res, user, query }) => {
+  requireUser(user, ['admin']);
+  const d = getDb();
+  const logs = filterLogs(d, query);
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const header = ['id', 'timestamp', 'actor', 'role', 'action', 'status', 'ref', 'detail', 'prev_hash', 'hash'];
+  const rows = logs.map((l) => [l.id, new Date(l.at).toISOString(), l.actor, l.role, l.action, l.status, l.ref, l.detail, l.prev, l.hash].map(esc).join(','));
+  const csv = `\uFEFF${header.join(',')}\r\n${rows.join('\r\n')}\r\n`;
+  audit('admin.export', `Audit logs exported · ${logs.length} entries`, actor(user));
+  saveDb();
+  send(res, 200, csv, {
+    'Content-Type': 'text/csv; charset=utf-8',
+    'Content-Disposition': `attachment; filename="audit-logs-${new Date().toISOString().slice(0, 10)}.csv"`,
+  });
+});
+
+route('POST', '/api/admin/notice', async ({ req, res, user }) => {
+  requireUser(user, ['admin']);
+  const body = await jsonBody(req);
+  const d = getDb();
+  const title = str(body.title, 70);
+  const message = str(body.message, 320);
+  if (title.length < 3) throw new ApiError(400, 'INVALID_TITLE', 'Notice title must be at least 3 characters.');
+  if (message.length < 5) throw new ApiError(400, 'INVALID_MESSAGE', 'Notice message must be at least 5 characters.');
+  const notice = { id: slugId('notice'), title, message, at: Date.now(), by: user.name };
+  d.notices.unshift(notice);
+  if (d.notices.length > 20) d.notices.length = 20;
+  notify({ title: `Notice · ${title}`, body: message, tone: 'info', icon: 'campaign', kind: 'notice' });
+  audit('admin.notice', `Notice broadcast: "${title}"`, actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, notice, notices: d.notices });
+});
+
+route('GET', '/api/admin/settings', ({ res, user }) => {
+  requireUser(user, ['admin']);
+  const d = getDb();
+  sendJson(res, 200, { settings: d.settings, institution: d.institution, departments: DEPARTMENTS, roles: ROLE_LABELS, qrPublicKey: { alg: 'EdDSA', kid: d.keys.kid, fingerprint: d.keys.fingerprint } });
+});
+
+route('PUT', '/api/admin/settings', async ({ req, res, user }) => {
+  requireUser(user, ['admin']);
+  const body = await jsonBody(req);
+  const d = getDb();
+  const changes = [];
+  if (body.minAttendancePercent !== undefined) {
+    const v = Number(body.minAttendancePercent);
+    if (!Number.isFinite(v) || v < 50 || v > 95) throw new ApiError(400, 'INVALID_THRESHOLD', 'Minimum attendance must be between 50% and 95%.');
+    if (d.settings.minAttendancePercent !== Math.round(v)) {
+      d.settings.minAttendancePercent = Math.round(v);
+      changes.push(`threshold → ${d.settings.minAttendancePercent}%`);
+    }
+  }
+  if (body.qrTtlSeconds !== undefined) {
+    const v = Number(body.qrTtlSeconds);
+    if (!Number.isFinite(v) || v < 30 || v > 600) throw new ApiError(400, 'INVALID_TTL', 'QR validity must be between 30 and 600 seconds.');
+    if (d.settings.qrTtlSeconds !== Math.round(v)) {
+      d.settings.qrTtlSeconds = Math.round(v);
+      changes.push(`QR TTL → ${d.settings.qrTtlSeconds}s`);
+    }
+  }
+  if (body.academicYear !== undefined) {
+    const v = str(body.academicYear, 16);
+    if (v.length < 4) throw new ApiError(400, 'INVALID_YEAR', 'Academic year is required.');
+    if (d.settings.academicYear !== v) { d.settings.academicYear = v; changes.push(`academic year → ${v}`); }
+  }
+  if (body.currentSemester !== undefined) {
+    const v = str(body.currentSemester, 30);
+    if (v.length < 3) throw new ApiError(400, 'INVALID_SEMESTER', 'Semester is required.');
+    if (d.settings.currentSemester !== v) {
+      d.settings.currentSemester = v;
+      d.attendance.semester = v;
+      d.student.semester = v;
+      changes.push(`semester → ${v}`);
+    }
+  }
+  if (body.institution && typeof body.institution === 'object') {
+    const inst = body.institution;
+    if (inst.name !== undefined) {
+      const v = str(inst.name, 80);
+      if (v.length < 3) throw new ApiError(400, 'INVALID_INSTITUTION', 'Institution name is required.');
+      if (d.institution.name !== v) { d.institution.name = v; d.student.institution = v; changes.push('institution name'); }
+    }
+    if (inst.short !== undefined) d.institution.short = str(inst.short, 10).toUpperCase() || d.institution.short;
+    if (inst.city !== undefined) d.institution.city = str(inst.city, 60) || d.institution.city;
+    if (inst.motto !== undefined) d.institution.motto = str(inst.motto, 90) || d.institution.motto;
+  }
+  if (!changes.length) {
+    sendJson(res, 200, { ok: true, changed: false, settings: d.settings, institution: d.institution });
+    return;
+  }
+  audit('settings.update', `System settings updated · ${changes.join(' · ')}`, actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, changed: true, settings: d.settings, institution: d.institution, changes });
+});
+
+/* ---- demo reset ---- */
+
+route('POST', '/api/demo/reset', ({ res, user }) => {
+  resetDb();
+  audit('demo.reset', 'Demo data restored to the seeded state', actor(user));
+  saveDb();
+  sendJson(res, 200, { ok: true, seededAt: getDb().meta.seededAt });
+});
+
+/* --------------------------- static files -------------------------- */
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+function serveStatic(req, res, urlPath) {
+  let rel = urlPath;
+  if (rel === '/' || rel === '') rel = '/index.html';
+  if (rel === '/app' || rel === '/app/') {
+    res.writeHead(302, { Location: '/app/login.html' });
+    res.end();
+    return;
+  }
+  if (rel === '/verify' || rel === '/verify/') {
+    res.writeHead(302, { Location: '/app/verify.html' });
+    res.end();
+    return;
+  }
+  // pretty URL: /app/login → /app/login.html
+  if (/^\/app\/[a-z0-9-]+$/i.test(rel)) rel = `${rel}.html`;
+
+  let decoded;
+  try { decoded = decodeURIComponent(rel); } catch (_) { sendJson(res, 400, { error: 'BAD_REQUEST', message: 'Malformed URL.' }); return; }
+  const filePath = path.normalize(path.join(PUBLIC_DIR, decoded));
+  if (!filePath.startsWith(PUBLIC_DIR + path.sep) && filePath !== PUBLIC_DIR) {
+    sendJson(res, 403, { error: 'FORBIDDEN', message: 'Forbidden path.' });
+    return;
+  }
+  fs.stat(filePath, (err, stat) => {
+    if (err || !stat.isFile()) {
+      const accept = String(req.headers.accept || '');
+      if (accept.includes('text/html')) {
+        const notFound = path.join(PUBLIC_DIR, 'app', '404.html');
+        if (fs.existsSync(notFound)) { send(res, 404, fs.readFileSync(notFound), { 'Content-Type': 'text/html; charset=utf-8' }); return; }
+      }
+      sendJson(res, 404, { error: 'NOT_FOUND', message: 'Resource not found.' });
+      return;
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    const headers = {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Cache-Control': ext === '.woff2' ? 'public, max-age=86400' : 'no-cache',
+    };
+    res.writeHead(200, { 'Content-Length': stat.size, 'X-Content-Type-Options': 'nosniff', ...headers });
+    if (req.method === 'HEAD') { res.end(); return; }
+    fs.createReadStream(filePath).pipe(res);
+  });
+}
+
+/* --------------------------- HTTP handler -------------------------- */
+
+const server = http.createServer(async (req, res) => {
+  const started = Date.now();
+  let url;
+  try {
+    url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  } catch (_) {
+    sendJson(res, 400, { error: 'BAD_REQUEST', message: 'Malformed request.' });
+    return;
+  }
+  const pathname = url.pathname;
+  const method = req.method === 'HEAD' ? 'GET' : req.method;
+
+  if (!pathname.startsWith('/api/')) {
+    if (method !== 'GET') { sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED', message: 'Method not allowed.' }); return; }
+    serveStatic(req, res, pathname);
+    return;
+  }
+
+  if (pathname === '/favicon.ico') { res.writeHead(204); res.end(); return; }
+
+  const ctx = { req, res, method, pathname, query: Object.fromEntries(url.searchParams.entries()), params: {}, body: null, user: null, sid: null };
+  try {
+    const session = getSession(req);
+    if (session) { ctx.user = session.user; ctx.sid = session.sid; }
+    let matched = null;
+    let matchedParams = null;
+    for (const r of routes) {
+      if (r.method !== method) continue;
+      const m = r.regex.exec(pathname);
+      if (m) {
+        matched = r;
+        matchedParams = {};
+        r.keys.forEach((k, i) => { matchedParams[k] = decodeURIComponent(m[i + 1]); });
+        break;
+      }
+    }
+    if (!matched) throw new ApiError(404, 'NOT_FOUND', `No API route for ${method} ${pathname}.`);
+    ctx.params = matchedParams;
+    await matched.handler(ctx);
+    if (method !== 'GET' && ctx.user && !ctx.res.writableEnded) saveDb();
+    if (method !== 'GET') {
+      // no await needed; persistence is synchronous for small JSON writes on mutations that matter
+    }
+  } catch (err) {
+    if (res.writableEnded) return;
+    if (err instanceof ApiError) {
+      sendJson(res, err.status, { error: err.code, message: err.message, ...err.extra });
+    } else {
+      console.error(`[api] ${method} ${pathname} failed:`, err);
+      sendJson(res, 500, { error: 'INTERNAL_ERROR', message: 'Something went wrong on the server.' });
+    }
+  } finally {
+    const ms = Date.now() - started;
+    if (process.env.LOG_REQUESTS) console.log(`${method} ${pathname} → ${res.statusCode} (${ms}ms)`);
+  }
+});
+
+/* ------------------------------ boot ------------------------------- */
+
+loadDb();
+ensureDirs();
+server.listen(PORT, HOST, () => {
+  const d = getDb();
+  console.log('');
+  console.log('  DIGITAL SMART ID — local simulation backend');
+  console.log(`  App       : http://localhost:${PORT}/app/login.html`);
+  console.log(`  Showcase  : http://localhost:${PORT}/`);
+  console.log(`  API       : http://localhost:${PORT}/api/health`);
+  console.log(`  Storage   : ${path.relative(process.cwd(), DATA_DIR) || DATA_DIR}`);
+  console.log(`  Ed25519   : kid ${d.keys.kid} · fingerprint ${d.keys.fingerprint}`);
+  console.log('');
+});
+
+function ensureDirs() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+}
+
+process.on('SIGINT', () => { try { saveDb(); } catch (_) {} process.exit(0); });
+process.on('SIGTERM', () => { try { saveDb(); } catch (_) {} process.exit(0); });

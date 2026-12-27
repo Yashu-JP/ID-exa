@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="daylight">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0C1B30">
+  <title>Home · DIGITAL SMART ID</title>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('dsid-theme')||'daylight'}catch(e){}</script>
+  <link rel="stylesheet" href="assets/css/theme.css">
+  <link rel="stylesheet" href="assets/css/ui.css">
+  <link rel="stylesheet" href="assets/css/pages.css">
+</head>
+<body>
+  <div class="app tint-indigo">
+    <header class="topbar" id="topbar"></header>
+    <main class="main" id="main">
+      <div class="page-head enter">
+        <div>
+          <div class="page-eyebrow" id="dashDate"><span class="icon">wb_sunny</span>Loading today…</div>
+          <h1 class="page-title" id="greeting">Welcome back</h1>
+          <p class="page-sub" id="dashSub">Your campus, identity and dues at a glance.</p>
+        </div>
+      </div>
+
+      <section class="card ink dash-hero enter-2" id="dashHero" aria-label="Student summary">
+        <div class="skeleton" style="height:118px;background:rgba(255,255,255,.12)"></div>
+      </section>
+
+      <section class="module-grid enter-3" id="moduleGrid" aria-label="Core modules">
+        <div class="skeleton" style="height:132px;border-radius:21px"></div>
+        <div class="skeleton" style="height:132px;border-radius:21px"></div>
+        <div class="skeleton" style="height:132px;border-radius:21px"></div>
+        <div class="skeleton" style="height:132px;border-radius:21px"></div>
+      </section>
+
+      <section id="dashAlert" aria-live="polite"></section>
+
+      <section class="card list-card enter-4" id="scheduleCard" aria-label="Classes"></section>
+
+      <section class="card list-card" id="activityCard" aria-label="Recent activity"></section>
+    </main>
+    <div class="dock-wrap"><nav class="dock" id="dock" aria-label="Primary navigation"></nav></div>
+  </div>
+
+  <script src="assets/js/app.js"></script>
+  <script src="assets/js/dashboard.js"></script>
+</body>
+</html>

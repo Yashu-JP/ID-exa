@@ -1,0 +1,206 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mobile Cafe Ledger — DIGITAL SMART ID</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'navy': '#2F4156',
+        'teal': '#567C8D',
+        'sky-blue': '#C8D9E6',
+        'beige': '#F5EFE8',
+        'white': '#FFFFFF',
+        'primary': '#2F4156',
+        'on-primary': '#FFFFFF',
+        'secondary': '#567C8D',
+        'on-secondary': '#FFFFFF',
+        'surface': '#F5EFE8',
+        'on-surface': '#2F4156',
+        'surface-card': '#FFFFFF',
+        'on-surface-card': '#2F4156',
+        'surface-info': '#C8D9E6',
+        'on-surface-info': '#2F4156',
+        'outline': '#D8E0E6',
+        'text-primary': '#2F4156',
+        'text-secondary': '#567C8D',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '12px',
+        'md': '12px',
+        'lg': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '32px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Wix Madefor Display"', 'sans-serif'],
+        'headline': ['"Wix Madefor Display"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Source Code Pro"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-sm': ['15px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'mono-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '220ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Wix+Madefor+Display:wght@600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Source+Code+Pro:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+    .app-wallpaper {
+      background-color: #F5EFE8;
+      background-image:
+        radial-gradient(circle at 14% 10%, rgba(200, 217, 230, 0.78) 0%, rgba(200, 217, 230, 0) 48%),
+        radial-gradient(circle at 88% 24%, rgba(86, 124, 141, 0.18) 0%, rgba(86, 124, 141, 0) 45%),
+        radial-gradient(circle at 50% 92%, rgba(200, 217, 230, 0.6) 0%, rgba(200, 217, 230, 0) 52%),
+        linear-gradient(165deg, #F5EFE8 0%, #EAE3DA 52%, #E1EBF2 100%);
+    }
+    .header-gradient { background: linear-gradient(135deg, #2F4156 0%, #3E566E 55%, #567C8D 100%); }
+    .card-surface-gradient { background: linear-gradient(180deg, #FFFFFF 0%, #F9FBFD 100%); }
+    .info-surface-gradient { background: linear-gradient(135deg, #C8D9E6 0%, #DCE8F1 60%, #E8F0F6 100%); }
+  </style>
+</head>
+<body class="app-wallpaper text-on-surface font-body antialiased">
+  <div class="min-h-[884px] flex flex-col justify-between max-w-md mx-auto app-wallpaper" data-stitch-vh="min-h-[884px]===min-h-screen">
+    <header class="h-14 header-gradient text-on-primary px-4 flex items-center justify-between sticky top-0 z-20">
+      <div class="flex items-center gap-2.5">
+        <span class="material-symbols-outlined text-[22px]" aria-hidden="true">restaurant</span>
+        <span class="font-headline text-title-sm text-on-primary" data-design-text-token="title-sm">Cafe Ledger</span>
+      </div>
+      <div class="flex items-center gap-2">
+        <span id="billingMonthBadge" class="px-2.5 py-0.5 rounded-full bg-secondary text-on-secondary font-label text-label-sm" data-design-text-token="label-sm">Current Cycle</span>
+        <button id="notifBtn" type="button" aria-label="Notifications" class="w-9 h-9 rounded-sm bg-secondary text-on-secondary flex items-center justify-center">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">notifications</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="flex-1 p-4 flex flex-col gap-4">
+      <div id="notifPanel" hidden class="card-surface-gradient text-on-surface-card rounded border border-outline p-3 shadow-[0_4px_16px_rgba(47,65,86,0.08)]">
+        <p class="font-label text-label-sm text-on-surface-card" data-design-text-token="label-sm">No new notifications from /api/notifications.</p>
+      </div>
+
+      <!-- Ledger & Administration Switcher -->
+      <div role="tablist" aria-label="Ledger platforms" class="card-surface-gradient rounded border border-outline p-1 grid grid-cols-2 gap-1 shadow-[0_4px_16px_rgba(47,65,86,0.08)]">
+        <a href="../mobile-ledger/MobileLedger.html" role="tab" aria-selected="true" class="min-h-[40px] rounded-sm bg-primary text-on-primary flex items-center justify-center gap-1.5 font-label text-label-sm">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">restaurant</span>
+          <span data-design-text-token="label-sm">Cafe Ledger</span>
+        </a>
+        <a href="../mobile-admin/MobileAdmin.html" role="tab" aria-selected="false" class="min-h-[40px] rounded-sm text-on-surface-card hover:bg-surface flex items-center justify-center gap-1.5 font-label text-label-sm">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">admin_panel_settings</span>
+          <span data-design-text-token="label-sm">Administration</span>
+        </a>
+      </div>
+
+      <!-- Balance Summary Card -->
+      <section class="info-surface-gradient text-on-surface-info rounded border border-outline p-4 flex flex-col gap-2 shadow-[0_4px_16px_rgba(47,65,86,0.08)]">
+        <span class="font-label text-label-sm uppercase tracking-wider" data-design-text-token="label-sm">Running Unpaid Balance</span>
+        <p id="runningBalance" class="font-headline text-display-lg-mobile text-on-surface-info tabular-nums" data-design-text-token="display-lg-mobile">₹0.00</p>
+        <div class="grid grid-cols-2 gap-2 pt-2 border-t border-outline">
+          <div>
+            <span class="font-label text-label-sm" data-design-text-token="label-sm">Monthly Purchases</span>
+            <p id="monthlyPurchases" class="font-mono text-mono-md tabular-nums" data-design-text-token="mono-md">₹0.00</p>
+          </div>
+          <div>
+            <span class="font-label text-label-sm" data-design-text-token="label-sm">Payments Allocated</span>
+            <p id="paymentsAllocated" class="font-mono text-mono-md tabular-nums" data-design-text-token="mono-md">₹0.00</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Ledger Entries Slot -->
+      <section class="card-surface-gradient text-on-surface-card rounded border border-outline p-4 shadow-[0_4px_16px_rgba(47,65,86,0.08)] flex flex-col gap-3">
+        <div class="flex items-center justify-between">
+          <h2 class="font-headline text-headline-md text-on-surface-card" data-design-text-token="headline-md">Ledger Entries</h2>
+          <button id="viewReceiptBtn" type="button" class="font-label text-label-sm text-primary hover:text-secondary" data-design-text-token="label-sm">Receipts</button>
+        </div>
+        <div id="ledger-entries" class="flex flex-col gap-2">
+          <p class="font-body text-body-md text-on-surface-card" data-design-text-token="body-md">No ledger entries loaded from /api/ledger/me.</p>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Mobile Navigation -->
+    <nav aria-label="Bottom navigation" class="sticky bottom-0 z-20 bg-surface-card border-t border-outline px-2 py-2 grid grid-cols-5 gap-1">
+      <a href="../mobile-dashboard/MobileDashboard.html" class="flex flex-col items-center justify-center py-1 rounded-sm text-on-surface-card hover:text-primary">
+        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">dashboard</span>
+        <span class="font-label text-label-sm" data-design-text-token="label-sm">Home</span>
+      </a>
+      <a href="../mobile-digital-id/MobileDigitalId.html" class="flex flex-col items-center justify-center py-1 rounded-sm text-text-secondary hover:text-primary">
+        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">id_card</span>
+        <span class="font-label text-label-sm" data-design-text-token="label-sm">Digital ID</span>
+      </a>
+      <a href="../mobile-attendance/MobileAttendance.html" class="flex flex-col items-center justify-center py-1 rounded-sm text-text-secondary hover:text-primary">
+        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">calculate</span>
+        <span class="font-label text-label-sm" data-design-text-token="label-sm">Bunk</span>
+      </a>
+      <a href="../mobile-documents/MobileDocuments.html" class="flex flex-col items-center justify-center py-1 rounded-sm text-text-secondary hover:text-primary">
+        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">folder_managed</span>
+        <span class="font-label text-label-sm" data-design-text-token="label-sm">Vault</span>
+      </a>
+      <a href="../mobile-ledger/MobileLedger.html" aria-current="page" class="flex flex-col items-center justify-center py-1 rounded-sm bg-surface-info text-on-surface-info">
+        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">restaurant</span>
+        <span class="font-label text-label-sm" data-design-text-token="label-sm">Ledger</span>
+      </a>
+    </nav>
+  </div>
+
+  <script>
+    document.getElementById('notifBtn').addEventListener('click', () => {
+      const panel = document.getElementById('notifPanel');
+      panel.hidden = !panel.hidden;
+    });
+    async function loadLedger() {
+      try {
+        const res = await fetch('/api/ledger/me', { credentials: 'include' });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.running_balance !== undefined) document.getElementById('runningBalance').textContent = '₹' + Number(data.running_balance).toFixed(2);
+      } catch (_) {}
+    }
+    loadLedger();
+  </script>
+
+
+</body></html>

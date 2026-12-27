@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="daylight">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#062A33">
+  <title>Bunk Manager · DIGITAL SMART ID</title>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('dsid-theme')||'daylight'}catch(e){}</script>
+  <link rel="stylesheet" href="assets/css/theme.css">
+  <link rel="stylesheet" href="assets/css/ui.css">
+  <link rel="stylesheet" href="assets/css/pages.css">
+</head>
+<body>
+  <div class="app tint-teal">
+    <header class="topbar" id="topbar"></header>
+    <main class="main">
+      <div class="page-head enter">
+        <div>
+          <div class="page-eyebrow"><span class="icon">calculate</span>Bunk Manager</div>
+          <h1 class="page-title">Attendance</h1>
+          <p class="page-sub" id="attSub">Track every subject, simulate bunks and mark your timetable in one tap.</p>
+        </div>
+      </div>
+
+      <section id="attHero" class="enter-2" aria-label="Overall attendance">
+        <div class="card ink" style="border-radius:24px"><div class="skeleton" style="height:180px;background:rgba(255,255,255,.12)"></div></div>
+      </section>
+
+      <section id="attAlert" aria-live="polite"></section>
+
+      <section class="card enter-3" id="chartCard" aria-label="Subject comparison">
+        <div class="section-head">
+          <div><div class="section-title">Subject-wise attendance</div><div class="section-sub" id="chartSub">Dashed line marks your minimum threshold</div></div>
+          <span class="tag teal" id="chartTag">Live</span>
+        </div>
+        <div id="chartHost"><div class="skeleton" style="height:130px"></div></div>
+      </section>
+
+      <section class="card planner-card" id="plannerCard" aria-label="Bunk simulator">
+        <div class="section-head" style="margin-bottom:0">
+          <div><div class="section-title">Bunk simulator</div><div class="section-sub">See the impact before you skip a class</div></div>
+          <span class="bubble teal sm"><span class="icon">science</span></span>
+        </div>
+        <div class="planner-controls">
+          <div class="field">
+            <label for="simScope">Apply to</label>
+            <select class="select" id="simScope"></select>
+          </div>
+          <div class="field">
+            <label for="simSkip">Classes to skip</label>
+            <input class="input qty-input" id="simSkip" type="number" min="0" max="40" step="1" value="1" inputmode="numeric">
+          </div>
+        </div>
+        <div>
+          <input class="range" id="simRange" type="range" min="0" max="20" step="1" value="1" aria-label="Classes to skip">
+          <div class="range-scale"><span>0 classes</span><span>20 classes</span></div>
+        </div>
+        <div class="planner-result" id="simResult"></div>
+      </section>
+
+      <section aria-label="Subjects">
+        <div class="section-head">
+          <div><div class="section-title">Subjects</div><div class="section-sub" id="subjSub">Tap a subject to adjust its counts</div></div>
+          <span class="tag" id="subjCount">—</span>
+        </div>
+        <div class="stack" id="subjectList" style="gap:9px">
+          <div class="skeleton" style="height:124px;border-radius:17px"></div>
+          <div class="skeleton" style="height:124px;border-radius:17px"></div>
+          <div class="skeleton" style="height:124px;border-radius:17px"></div>
+        </div>
+        <div class="legend-row" style="margin-top:10px;padding:0 4px">
+          <span><i style="background:#34D399"></i>Safe · ≥ threshold + 5%</span>
+          <span><i style="background:#FBBF24"></i>Watch · within 5% above</span>
+          <span><i style="background:#FB923C"></i>Risk · below threshold</span>
+          <span><i style="background:#FB7185"></i>Critical · 8%+ below</span>
+        </div>
+      </section>
+
+      <section id="timetable" aria-label="Weekly timetable">
+        <div class="section-head">
+          <div><div class="section-title">Timetable</div><div class="section-sub">Tap Present, Absent or Cancelled to update instantly</div></div>
+          <span class="tag teal" id="ttWeekTag"><span class="icon sm">event</span>Weekly</span>
+        </div>
+        <div class="card" style="padding:12px;display:flex;flex-direction:column;gap:10px">
+          <div class="day-chips" id="dayChips" role="tablist" aria-label="Day of week"></div>
+          <div class="stack" id="slotList" style="gap:8px"></div>
+        </div>
+      </section>
+
+      <section class="card" aria-label="Sync from documents">
+        <div class="sync-box">
+          <span class="icon">sync</span>
+          <div class="grow">
+            <b>Sync curriculum from your documents</b>
+            <span id="syncText">Extract enrolled subjects from your latest marksheet in the vault.</span>
+          </div>
+        </div>
+        <div style="height:10px"></div>
+        <button type="button" class="btn soft w-full" id="syncBtn"><span class="icon">sync</span>Sync from documents</button>
+      </section>
+    </main>
+    <div class="dock-wrap"><nav class="dock" id="dock" aria-label="Primary navigation"></nav></div>
+  </div>
+
+  <script src="assets/js/app.js"></script>
+  <script src="assets/js/attendance.js"></script>
+</body>
+</html>

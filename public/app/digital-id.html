@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="daylight">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0C1B30">
+  <title>Digital ID · DIGITAL SMART ID</title>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('dsid-theme')||'daylight'}catch(e){}</script>
+  <link rel="stylesheet" href="assets/css/theme.css">
+  <link rel="stylesheet" href="assets/css/ui.css">
+  <link rel="stylesheet" href="assets/css/pages.css">
+</head>
+<body>
+  <div class="app tint-indigo">
+    <header class="topbar" id="topbar"></header>
+    <main class="main">
+      <div class="page-head enter">
+        <div>
+          <div class="page-eyebrow"><span class="icon">fingerprint</span>Identity</div>
+          <h1 class="page-title">Digital ID</h1>
+          <p class="page-sub">A short-lived, Ed25519-signed credential. The QR carries a random token — never your personal data.</p>
+        </div>
+      </div>
+
+      <section id="idCardHost" class="enter-2" aria-label="Student identity card">
+        <div class="card ink" style="border-radius:25px"><div class="skeleton" style="height:150px;background:rgba(255,255,255,.14)"></div></div>
+      </section>
+
+      <section class="card qr-panel enter-3" id="qrPanel" aria-label="Verification QR">
+        <div class="qr-head">
+          <div>
+            <div class="section-title">Scan to verify</div>
+            <div class="section-sub">Show this to faculty or security</div>
+          </div>
+          <span class="tag teal mono" id="qrCountdown"><span class="icon sm">timer</span>--:--</span>
+        </div>
+        <div class="qr-frame" id="qrFrame" role="button" tabindex="0" aria-label="Dynamic verification QR code">
+          <div id="qrCanvas" style="width:100%;height:100%"></div>
+          <div class="qr-corners" aria-hidden="true"></div>
+          <div class="qr-overlay" id="qrOverlay">
+            <span class="icon">timer_off</span>
+            <b>QR expired</b>
+            <span>Tap to generate a fresh signed token</span>
+          </div>
+        </div>
+        <div class="qr-progress" id="qrProgressWrap"><span id="qrProgress" style="width:100%"></span></div>
+        <div class="qr-sig" id="qrSig"><span class="icon">verified_user</span><span>Checking signature…</span></div>
+        <div class="qr-actions">
+          <button type="button" class="btn primary" id="refreshQrBtn"><span class="icon">refresh</span>Refresh QR</button>
+          <button type="button" class="btn outline icon-only" id="openVerifyBtn" aria-label="Open verification page" title="Open verification page"><span class="icon">open_in_new</span></button>
+        </div>
+        <div class="qr-token">
+          <code id="qrTokenPreview">Generating secure token…</code>
+          <button type="button" id="copyTokenBtn" aria-label="Copy verification link" title="Copy verification link"><span class="icon sm">content_copy</span></button>
+        </div>
+        <div class="notice"><span class="icon">shield</span><span><b>Private by design.</b> The QR only encodes a verification URL with a signed, expiring token. Name, roll number and APAAR are resolved on the server after the signature is checked.</span></div>
+      </section>
+
+      <section class="card" id="profileCard" aria-label="Profile details">
+        <div class="skeleton" style="height:120px"></div>
+      </section>
+
+      <section class="card" id="tokenCard" aria-label="Token facts">
+        <div class="section-head" style="margin-bottom:10px">
+          <div><div class="section-title">Inside the token</div><div class="section-sub">Compact JWS-style structure signed with EdDSA</div></div>
+          <span class="tag indigo mono">v1</span>
+        </div>
+        <div class="fact-grid" id="tokenFacts">
+          <div class="fact"><b>EdDSA</b><span>Algorithm</span></div>
+          <div class="fact"><b>120s</b><span>Validity</span></div>
+          <div class="fact"><b>None</b><span>PII inside</span></div>
+        </div>
+        <div class="space" style="height:10px"></div>
+        <div class="code" id="tokenStructure"><span class="k">header</span>  { alg: <span class="s">"EdDSA"</span>, typ: <span class="s">"DSID-CRED"</span>, kid }<br><span class="k">payload</span> { v: 1, iss, jti, iat, exp, nonce }<br><span class="k">sig</span>     Ed25519(header.payload) — verified server-side</div>
+      </section>
+    </main>
+    <div class="dock-wrap"><nav class="dock" id="dock" aria-label="Primary navigation"></nav></div>
+  </div>
+
+  <script src="assets/js/vendor/qrcode.js"></script>
+  <script src="assets/js/app.js"></script>
+  <script src="assets/js/digital-id.js"></script>
+</body>
+</html>

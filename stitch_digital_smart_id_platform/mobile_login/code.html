@@ -1,0 +1,187 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mobile Login — DIGITAL SMART ID</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'navy': '#2F4156',
+        'teal': '#567C8D',
+        'sky-blue': '#C8D9E6',
+        'beige': '#F5EFE8',
+        'white': '#FFFFFF',
+        'primary': '#2F4156',
+        'on-primary': '#FFFFFF',
+        'secondary': '#567C8D',
+        'on-secondary': '#FFFFFF',
+        'surface': '#F5EFE8',
+        'on-surface': '#2F4156',
+        'surface-card': '#FFFFFF',
+        'on-surface-card': '#2F4156',
+        'surface-info': '#C8D9E6',
+        'on-surface-info': '#2F4156',
+        'outline': '#D8E0E6',
+        'text-primary': '#2F4156',
+        'text-secondary': '#567C8D',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '12px',
+        'md': '12px',
+        'lg': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '32px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Wix Madefor Display"', 'sans-serif'],
+        'headline': ['"Wix Madefor Display"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Source Code Pro"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-sm': ['15px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'mono-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '220ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Wix+Madefor+Display:wght@600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Source+Code+Pro:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+    .app-wallpaper {
+      background-color: #F5EFE8;
+      background-image:
+        radial-gradient(circle at 14% 10%, rgba(200, 217, 230, 0.78) 0%, rgba(200, 217, 230, 0) 48%),
+        radial-gradient(circle at 88% 24%, rgba(86, 124, 141, 0.18) 0%, rgba(86, 124, 141, 0) 45%),
+        radial-gradient(circle at 50% 92%, rgba(200, 217, 230, 0.6) 0%, rgba(200, 217, 230, 0) 52%),
+        linear-gradient(165deg, #F5EFE8 0%, #EAE3DA 52%, #E1EBF2 100%);
+    }
+    .header-gradient { background: linear-gradient(135deg, #2F4156 0%, #3E566E 55%, #567C8D 100%); }
+    .card-surface-gradient { background: linear-gradient(180deg, #FFFFFF 0%, #F9FBFD 100%); }
+  </style>
+</head>
+<body class="app-wallpaper text-on-surface font-body antialiased">
+  <main class="min-h-[884px] flex flex-col justify-between p-4 max-w-md mx-auto" data-stitch-vh="min-h-[884px]===min-h-screen">
+    <div class="flex flex-col gap-5">
+      <div class="flex items-center justify-end">
+        <button id="notifBtn" type="button" aria-label="Notifications" class="w-10 h-10 rounded-sm header-gradient text-on-primary flex items-center justify-center shadow-[0_4px_16px_rgba(47,65,86,0.12)]">
+          <span class="material-symbols-outlined text-[20px]" aria-hidden="true">notifications</span>
+        </button>
+      </div>
+      <div id="notifPanel" hidden class="card-surface-gradient text-on-surface-card rounded border border-outline p-3 shadow-[0_4px_16px_rgba(47,65,86,0.08)]">
+        <p class="font-label text-label-sm text-on-surface-card" data-design-text-token="label-sm">No new notifications from /api/notifications.</p>
+      </div>
+
+      <header class="flex flex-col items-center text-center gap-2 pt-2">
+        <div class="w-12 h-12 rounded header-gradient text-on-primary flex items-center justify-center shadow-[0_4px_16px_rgba(47,65,86,0.12)]">
+          <span class="material-symbols-outlined text-[24px]" aria-hidden="true">badge</span>
+        </div>
+        <h1 class="font-headline text-display-lg-mobile text-on-surface" data-design-text-token="display-lg-mobile">DIGITAL SMART ID</h1>
+        <p class="font-body text-body-md text-on-surface" data-design-text-token="body-md">Unified Mobile Campus Platform</p>
+      </header>
+
+      <section class="card-surface-gradient text-on-surface-card rounded border border-outline p-5 shadow-[0_4px_16px_rgba(47,65,86,0.08)] flex flex-col gap-4">
+        <div>
+          <h2 class="font-headline text-headline-md text-on-surface-card" data-design-text-token="headline-md">Sign In</h2>
+          <p class="font-body text-body-md text-on-surface-card" data-design-text-token="body-md">Authenticate with your institutional credentials.</p>
+        </div>
+
+        <form id="loginForm" class="flex flex-col gap-4">
+          <div class="flex flex-col gap-1.5">
+            <label for="identifier" class="font-label text-label-sm text-on-surface-card" data-design-text-token="label-sm">Institutional Email or Roll Number</label>
+            <input id="identifier" name="identifier" type="text" autocomplete="username" placeholder="Enter institutional ID" required class="w-full min-h-[44px] px-3.5 py-2.5 rounded-sm border border-outline bg-surface-card text-on-surface-card font-body text-body-md focus:border-secondary focus:ring-1 focus:ring-secondary">
+          </div>
+
+          <div class="flex flex-col gap-1.5">
+            <div class="flex items-center justify-between">
+              <label for="password" class="font-label text-label-sm text-on-surface-card" data-design-text-token="label-sm">Password</label>
+              <a href="#reset" class="font-label text-label-sm text-primary hover:text-secondary" data-design-text-token="label-sm">Forgot?</a>
+            </div>
+            <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Enter password" required class="w-full min-h-[44px] px-3.5 py-2.5 rounded-sm border border-outline bg-surface-card text-on-surface-card font-body text-body-md focus:border-secondary focus:ring-1 focus:ring-secondary">
+          </div>
+
+          <div id="authFeedback" hidden class="bg-surface-info text-on-surface-info rounded-sm p-3 font-body text-body-md"></div>
+
+          <button type="submit" class="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-sm bg-primary text-on-primary font-label text-label-lg hover:bg-secondary transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">login</span>
+            <span data-design-text-token="label-lg">Sign In</span>
+          </button>
+        </form>
+      </section>
+    </div>
+
+    <footer class="py-4 text-center">
+      <p class="font-label text-label-sm text-on-surface" data-design-text-token="label-sm">Role-Based Access · Ed25519 Signed Credentials</p>
+    </footer>
+  </main>
+
+  <script>
+    document.getElementById('notifBtn').addEventListener('click', () => {
+      const panel = document.getElementById('notifPanel');
+      panel.hidden = !panel.hidden;
+    });
+    document.getElementById('loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const feedback = document.getElementById('authFeedback');
+      const identifier = document.getElementById('identifier').value.trim();
+      const password = document.getElementById('password').value;
+      feedback.hidden = false;
+      feedback.textContent = 'Authenticating with /api/auth/login...';
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifier, password })
+        });
+        if (!res.ok) throw new Error('Authentication failed');
+        const data = await res.json();
+        feedback.textContent = 'Authenticated. Redirecting...';
+        if (data && data.redirectUrl) window.location.href = data.redirectUrl;
+      } catch (err) {
+        feedback.textContent = 'Backend endpoint /api/auth/login unavailable.';
+      }
+    });
+  </script>
+
+
+</body></html>

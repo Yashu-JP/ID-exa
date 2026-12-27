@@ -1,0 +1,292 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mobile Digital ID &amp; Profile — DIGITAL SMART ID</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'navy': '#2F4156',
+        'teal': '#567C8D',
+        'sky-blue': '#C8D9E6',
+        'beige': '#F5EFE8',
+        'white': '#FFFFFF',
+        'primary': '#2F4156',
+        'on-primary': '#FFFFFF',
+        'secondary': '#567C8D',
+        'on-secondary': '#FFFFFF',
+        'surface': '#F5EFE8',
+        'on-surface': '#2F4156',
+        'surface-card': '#FFFFFF',
+        'on-surface-card': '#2F4156',
+        'surface-info': '#C8D9E6',
+        'on-surface-info': '#2F4156',
+        'outline': '#D8E0E6',
+        'text-primary': '#2F4156',
+        'text-secondary': '#567C8D',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '12px',
+        'md': '12px',
+        'lg': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '32px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Wix Madefor Display"', 'sans-serif'],
+        'headline': ['"Wix Madefor Display"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Source Code Pro"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-sm': ['15px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'mono-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '220ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Wix+Madefor+Display:wght@600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Source+Code+Pro:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+    .app-wallpaper {
+      background-color: #F5EFE8;
+      background-image:
+        radial-gradient(circle at 14% 10%, rgba(200, 217, 230, 0.78) 0%, rgba(200, 217, 230, 0) 48%),
+        radial-gradient(circle at 88% 24%, rgba(86, 124, 141, 0.18) 0%, rgba(86, 124, 141, 0) 45%),
+        radial-gradient(circle at 50% 92%, rgba(200, 217, 230, 0.6) 0%, rgba(200, 217, 230, 0) 52%),
+        linear-gradient(165deg, #F5EFE8 0%, #EAE3DA 52%, #E1EBF2 100%);
+    }
+    .header-gradient { background: linear-gradient(135deg, #2F4156 0%, #3E566E 55%, #567C8D 100%); }
+    .card-surface-gradient { background: linear-gradient(180deg, #FFFFFF 0%, #F9FBFD 100%); }
+    .info-surface-gradient { background: linear-gradient(135deg, #C8D9E6 0%, #DCE8F1 60%, #E8F0F6 100%); }
+  </style>
+</head>
+<body class="app-wallpaper text-on-surface font-body antialiased">
+  <div class="min-h-[884px] flex flex-col justify-between max-w-md mx-auto app-wallpaper" data-stitch-vh="min-h-[884px]===min-h-screen">
+    <header class="h-14 header-gradient text-on-primary px-4 flex items-center justify-between sticky top-0 z-20">
+      <div class="flex items-center gap-2.5">
+        <span class="material-symbols-outlined text-[22px]" aria-hidden="true">id_card</span>
+        <span class="font-headline text-title-sm text-on-primary" data-design-text-token="title-sm">Digital ID</span>
+      </div>
+      <div class="flex items-center gap-2">
+        <span id="idStatusBadge" class="px-2.5 py-0.5 rounded-full bg-secondary text-on-secondary font-label text-label-sm" data-design-text-token="label-sm">Active</span>
+        <button id="notifBtn" type="button" aria-label="Notifications" class="w-9 h-9 rounded-sm bg-secondary text-on-secondary flex items-center justify-center">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">notifications</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="flex-1 p-4 flex flex-col gap-4">
+      <div id="notifPanel" hidden class="card-surface-gradient text-on-surface-card rounded border border-outline p-3 shadow-[0_4px_16px_rgba(47,65,86,0.08)]">
+        <p class="font-label text-label-sm text-on-surface-card" data-design-text-token="label-sm">No new notifications from /api/notifications.</p>
+      </div>
+
+      <!-- Portable Digital ID Card (No QR) -->
+      <section class="card-surface-gradient text-on-surface-card rounded border border-outline overflow-hidden shadow-[0_4px_16px_rgba(47,65,86,0.08)]">
+        <div class="header-gradient text-on-primary px-4 py-3 flex items-center justify-between">
+          <div>
+            <p id="id-institution" class="font-headline text-title-sm text-on-primary" data-design-text-token="title-sm">INSTITUTION NAME</p>
+            <p class="font-label text-label-sm text-sky-blue" data-design-text-token="label-sm">Student Smart Identity Card</p>
+          </div>
+          <span class="material-symbols-outlined text-[22px]" aria-hidden="true">school</span>
+        </div>
+
+        <div class="p-4 flex flex-col gap-4">
+          <div class="flex items-start gap-4">
+            <div id="id-photo" class="w-20 h-24 rounded-sm info-surface-gradient border border-outline flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-on-surface-info text-[28px]" aria-hidden="true">person</span>
+            </div>
+            <div class="flex-1 flex flex-col gap-2 min-w-0">
+              <div>
+                <span class="font-label text-label-sm text-on-surface-card uppercase" data-design-text-token="label-sm">Name</span>
+                <p id="id-name" class="font-headline text-headline-md text-on-surface-card truncate" data-design-text-token="headline-md">—</p>
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                <div>
+                  <span class="font-label text-label-sm text-on-surface-card uppercase" data-design-text-token="label-sm">Roll No</span>
+                  <p id="id-roll" class="font-mono text-mono-md text-on-surface-card" data-design-text-token="mono-md">—</p>
+                </div>
+                <div>
+                  <span class="font-label text-label-sm text-on-surface-card uppercase" data-design-text-token="label-sm">Year</span>
+                  <p id="id-year" class="font-mono text-mono-md text-on-surface-card" data-design-text-token="mono-md">—</p>
+                </div>
+              </div>
+              <div>
+                <span class="font-label text-label-sm text-on-surface-card uppercase" data-design-text-token="label-sm">Department</span>
+                <p id="id-dept" class="font-body text-body-md text-on-surface-card" data-design-text-token="body-md">—</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2 pt-3 border-t border-outline">
+            <div>
+              <span class="font-label text-label-sm text-on-surface-card uppercase" data-design-text-token="label-sm">Email</span>
+              <p id="id-email" class="font-body text-body-md text-on-surface-card truncate" data-design-text-token="body-md">—</p>
+            </div>
+            <div>
+              <span class="font-label text-label-sm text-on-surface-card uppercase" data-design-text-token="label-sm">Phone</span>
+              <p id="id-phone" class="font-mono text-mono-md text-on-surface-card" data-design-text-token="mono-md">—</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Editable Profile Space -->
+      <section id="profile-edit" class="card-surface-gradient text-on-surface-card rounded border border-outline p-4 shadow-[0_4px_16px_rgba(47,65,86,0.08)] flex flex-col gap-3">
+        <div>
+          <h1 class="font-headline text-headline-md text-on-surface-card" data-design-text-token="headline-md">Edit Profile</h1>
+          <p class="font-body text-body-md text-on-surface-card" data-design-text-token="body-md">Add or update your email and phone number.</p>
+        </div>
+
+        <form id="profileForm" class="flex flex-col gap-3">
+          <div class="flex flex-col gap-1">
+            <label for="profileName" class="font-label text-label-sm text-on-surface-card" data-design-text-token="label-sm">Full Name</label>
+            <input id="profileName" name="name" type="text" placeholder="Enter full name" class="min-h-[44px] rounded-sm border border-outline bg-surface-card text-on-surface-card font-body text-body-md px-3">
+          </div>
+
+          <div class="flex flex-col gap-1">
+            <label for="profileEmail" class="font-label text-label-sm text-on-surface-card" data-design-text-token="label-sm">Email Address</label>
+            <input id="profileEmail" name="email" type="email" placeholder="Add or change email" class="min-h-[44px] rounded-sm border border-outline bg-surface-card text-on-surface-card font-body text-body-md px-3">
+          </div>
+
+          <div class="flex flex-col gap-1">
+            <label for="profilePhone" class="font-label text-label-sm text-on-surface-card" data-design-text-token="label-sm">Phone Number</label>
+            <input id="profilePhone" name="phone" type="tel" placeholder="Add or change phone number" class="min-h-[44px] rounded-sm border border-outline bg-surface-card text-on-surface-card font-mono text-mono-md px-3">
+          </div>
+
+          <div id="profileFeedback" hidden class="info-surface-gradient text-on-surface-info rounded-sm p-3 font-body text-body-md"></div>
+
+          <button type="submit" class="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-sm bg-primary text-on-primary font-label text-label-lg hover:bg-secondary transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>
+            <span data-design-text-token="label-lg">Save Profile Changes</span>
+          </button>
+        </form>
+      </section>
+    </main>
+
+    <!-- Bottom Mobile Navigation -->
+    <nav aria-label="Bottom navigation" class="sticky bottom-0 z-20 bg-surface-card border-t border-outline px-2 py-2 grid grid-cols-5 gap-1">
+      <a href="../mobile-dashboard/MobileDashboard.html" class="flex flex-col items-center justify-center py-1 rounded-sm text-on-surface-card hover:text-primary">
+        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">dashboard</span>
+        <span class="font-label text-label-sm" data-design-text-token="label-sm">Home</span>
+      </a>
+      <a href="../mobile-digital-id/MobileDigitalId.html" aria-current="page" class="flex flex-col items-center justify-center py-1 rounded-sm bg-surface-info text-on-surface-info">
+        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">id_card</span>
+        <span class="font-label text-label-sm" data-design-text-token="label-sm">Digital ID</span>
+      </a>
+      <a href="../mobile-attendance/MobileAttendance.html" class="flex flex-col items-center justify-center py-1 rounded-sm text-on-surface-card hover:text-primary">
+        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">calculate</span>
+        <span class="font-label text-label-sm" data-design-text-token="label-sm">Bunk</span>
+      </a>
+      <a href="../mobile-documents/MobileDocuments.html" class="flex flex-col items-center justify-center py-1 rounded-sm text-text-secondary hover:text-primary">
+        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">folder_managed</span>
+        <span class="font-label text-label-sm" data-design-text-token="label-sm">Vault</span>
+      </a>
+      <a href="../mobile-ledger/MobileLedger.html" class="flex flex-col items-center justify-center py-1 rounded-sm text-text-secondary hover:text-primary">
+        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">restaurant</span>
+        <span class="font-label text-label-sm" data-design-text-token="label-sm">Ledger</span>
+      </a>
+    </nav>
+  </div>
+
+  <script>
+    document.getElementById('notifBtn').addEventListener('click', () => {
+      const panel = document.getElementById('notifPanel');
+      panel.hidden = !panel.hidden;
+    });
+
+    async function loadProfile() {
+      try {
+        const res = await fetch('/api/students/me', { credentials: 'include' });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.name) {
+          document.getElementById('id-name').textContent = data.name;
+          document.getElementById('profileName').value = data.name;
+        }
+        if (data.roll_number) document.getElementById('id-roll').textContent = data.roll_number;
+        if (data.year) document.getElementById('id-year').textContent = data.year;
+        if (data.department_name) document.getElementById('id-dept').textContent = data.department_name;
+        if (data.email) {
+          document.getElementById('id-email').textContent = data.email;
+          document.getElementById('profileEmail').value = data.email;
+        }
+        if (data.phone) {
+          document.getElementById('id-phone').textContent = data.phone;
+          document.getElementById('profilePhone').value = data.phone;
+        }
+      } catch (_) {}
+    }
+
+    document.getElementById('profileForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const feedback = document.getElementById('profileFeedback');
+      const payload = {
+        name: document.getElementById('profileName').value.trim(),
+        email: document.getElementById('profileEmail').value.trim(),
+        phone: document.getElementById('profilePhone').value.trim()
+      };
+      feedback.hidden = false;
+      feedback.textContent = 'Saving to /api/students/me...';
+      try {
+        const res = await fetch('/api/students/me', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) throw new Error('Update failed');
+        if (payload.name) document.getElementById('id-name').textContent = payload.name;
+        if (payload.email) document.getElementById('id-email').textContent = payload.email;
+        if (payload.phone) document.getElementById('id-phone').textContent = payload.phone;
+        feedback.textContent = 'Profile updated.';
+      } catch (_) {
+        feedback.textContent = 'Awaiting backend endpoint /api/students/me.';
+      }
+    });
+
+    loadProfile();
+  </script>
+
+
+</body></html>

@@ -1,0 +1,26 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# local environment / secrets
+.env
+.env.*
+!.env.example
+
+# generated runtime data (seeded automatically at start-up)
+server/data/db.json
+server/data/db.json.tmp
+server/data/uploads/*
+!server/data/uploads/.gitkeep
+
+# logs / OS noise
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# tooling
+.playwright/
+test-results/
+playwright-report/
+*.local
